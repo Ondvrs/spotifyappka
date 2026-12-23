@@ -304,11 +304,7 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
         do {
             let data = try await authedRequest(path: "v1/playlists/\(id)/tracks?limit=100", method: "GET")
             let page = try JSONDecoder().decode(PlaylistTracksPage.self, from: data)
-            let tracks = page.items.compactMap(\.track)
-            if tracks.isEmpty {
-                message = ""
-            }
-            return tracks
+            return page.items.compactMap(\.track)
         } catch {
             message = error.localizedDescription
             return []
@@ -410,57 +406,6 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             } else {
                 message = "Otevři Spotify na některém zařízení."
             }
-        } catch {
-            message = error.localizedDescription
-        }
-    }
-
-    func setVolume(_ percent: Int) async {
-        guard loggedIn else { return }
-        let clamped = min(max(percent, 0), 100)
-        do {
-            _ = try await authedRequest(path: "v1/me/player/volume?volume_percent=\(clamped)", method: "PUT")
-            message = ""
-            try? await Task.sleep(for: .milliseconds(250))
-            await refresh()
-        } catch {
-            message = error.localizedDescription
-        }
-    }
-
-    func toggleShuffle() async {
-        guard loggedIn else { return }
-        let nextState = !(playback?.shuffle_state ?? false)
-        do {
-            _ = try await authedRequest(
-                path: "v1/me/player/shuffle?state=\(nextState ? "true" : "false")",
-                method: "PUT"
-            )
-            message = ""
-            try? await Task.sleep(for: .milliseconds(300))
-            await refresh()
-        } catch {
-            message = error.localizedDescription
-        }
-    }
-
-    func cycleRepeat() async {
-        guard loggedIn else { return }
-        let current = playback?.repeat_state ?? "off"
-        let nextMode: String
-        switch current {
-        case "off":
-            nextMode = "context"
-        case "context":
-            nextMode = "track"
-        default:
-            nextMode = "off"
-        }
-        do {
-            _ = try await authedRequest(path: "v1/me/player/repeat?state=\(nextMode)", method: "PUT")
-            message = ""
-            try? await Task.sleep(for: .milliseconds(300))
-            await refresh()
         } catch {
             message = error.localizedDescription
         }

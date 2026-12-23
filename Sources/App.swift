@@ -79,48 +79,45 @@ private struct LoginView: View {
     @State private var clientID = ""
 
     var body: some View {
-        VStack(spacing: 20) {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(Color.white.opacity(0.08))
-                .frame(width: 84, height: 84)
+        VStack(spacing: 22) {
+            RoundedRectangle(cornerRadius: 32, style: .continuous)
+                .fill(Color.white.opacity(0.10))
+                .frame(width: 92, height: 92)
                 .overlay {
                     Image(systemName: "car.fill")
-                        .font(.system(size: 36, weight: .medium))
+                        .font(.system(size: 38, weight: .semibold))
                         .foregroundStyle(.white)
                 }
 
             Text("Cruisify")
-                .font(.system(size: 28, weight: .semibold, design: .rounded))
+                .font(.system(size: 30, weight: .bold))
                 .foregroundStyle(.white)
 
             TextField("Spotify Client ID", text: $clientID)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 15)
                 .foregroundStyle(.white)
                 .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.white.opacity(0.07))
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color.white.opacity(0.10))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(Color.white.opacity(0.14), lineWidth: 1)
                         )
                 )
-                .frame(maxWidth: 400)
+                .frame(maxWidth: 420)
 
             Button {
                 spotify.login(clientID: clientID)
             } label: {
                 Text("Přihlásit přes Spotify")
-                    .font(.body.weight(.semibold))
+                    .font(.headline.weight(.semibold))
                     .foregroundStyle(.black)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.white)
-                    )
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 14)
+                    .background(Capsule().fill(Color.white))
             }
             .buttonStyle(.plain)
 
@@ -136,6 +133,39 @@ private struct LoginView: View {
     }
 }
 
+private struct AmbientBackdropView: View {
+    let coverURL: URL?
+
+    var body: some View {
+        ZStack {
+            Color.black
+
+            if let coverURL {
+                AsyncImage(url: coverURL) { phase in
+                    if case .success(let image) = phase {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                            .scaleEffect(1.35)
+                            .blur(radius: 65)
+                            .opacity(0.45)
+                    }
+                }
+            }
+
+            LinearGradient(
+                colors: [
+                    Color.black.opacity(0.35),
+                    Color.black.opacity(0.65)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea()
+    }
+}
+
 private struct MainShellView: View {
     @EnvironmentObject private var spotify: Spotify
     @State private var screen: ActiveScreen = .player
@@ -144,28 +174,31 @@ private struct MainShellView: View {
     @State private var lastSyncDate: Date = .now
 
     var body: some View {
-        Group {
-            switch screen {
-            case .player:
-                PlayerHomeView(
-                    isLoading: isLoadingInitial,
-                    progressMs: currentInterpolatedProgressMs(),
-                    onOpenMenu: { screen = .menu }
-                )
-            case .menu:
-                CombinedLibraryMenuView(
-                    onBack: { screen = .player },
-                    onSelectEntry: { entry in screen = .detail(entry) }
-                )
-            case .detail(let entry):
-                EntryDetailView(
-                    entry: entry,
-                    onBack: { screen = .menu }
-                )
+        ZStack {
+            AmbientBackdropView(coverURL: spotify.playback?.item?.album?.images?.first?.url)
+
+            Group {
+                switch screen {
+                case .player:
+                    PlayerHomeView(
+                        isLoading: isLoadingInitial,
+                        progressMs: currentInterpolatedProgressMs(),
+                        onOpenMenu: { screen = .menu }
+                    )
+                case .menu:
+                    CombinedLibraryMenuView(
+                        onBack: { screen = .player },
+                        onSelectEntry: { entry in screen = .detail(entry) }
+                    )
+                case .detail(let entry):
+                    EntryDetailView(
+                        entry: entry,
+                        onBack: { screen = .menu }
+                    )
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.ignoresSafeArea())
         .task {
             isLoadingInitial = true
             await spotify.refresh()
@@ -230,29 +263,29 @@ private struct TopBarView: View {
                 Button(action: onBack) {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                         Text("Zpět")
-                            .font(.subheadline.weight(.medium))
+                            .font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.white.opacity(0.08))
+                        Capsule()
+                            .fill(Color.white.opacity(0.14))
                     )
                 }
                 .buttonStyle(.plain)
             } else {
                 Color.clear
-                    .frame(width: 72, height: 34)
+                    .frame(width: 76, height: 36)
             }
 
             Spacer()
 
             Text(title)
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.white)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.85))
                 .lineLimit(1)
 
             Spacer()
@@ -260,25 +293,19 @@ private struct TopBarView: View {
             if let trailingSystemImage, let onTrailing {
                 Button(action: onTrailing) {
                     Image(systemName: trailingSystemImage)
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 40, height: 40)
                         .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.white.opacity(0.08))
+                            Circle()
+                                .fill(Color.white.opacity(0.14))
                         )
                 }
                 .buttonStyle(.plain)
             } else {
                 Color.clear
-                    .frame(width: 38, height: 38)
+                    .frame(width: 40, height: 40)
             }
-        }
-        .padding(.bottom, 4)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color.white.opacity(0.10))
-                .frame(height: 1)
         }
     }
 }
@@ -305,12 +332,12 @@ private struct PlayerHomeView: View {
     }
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 14) {
             TopBarView(
-                title: "Cruisify",
+                title: "",
                 showBack: false,
                 onBack: nil,
-                trailingSystemImage: "square.grid.2x2",
+                trailingSystemImage: "list.bullet",
                 onTrailing: onOpenMenu
             )
 
@@ -323,65 +350,70 @@ private struct PlayerHomeView: View {
                     .foregroundStyle(.white.opacity(0.65))
                 Spacer()
             } else {
-                Spacer(minLength: 4)
+                Spacer(minLength: 2)
 
-                HStack(alignment: .center, spacing: 28) {
+                HStack(alignment: .center, spacing: 34) {
                     SquircleCoverView(
                         url: spotify.playback?.item?.album?.images?.first?.url,
-                        size: 176,
+                        size: 210,
                         cornerRadius: 34,
                         fallbackSymbol: "music.note"
                     )
 
-                    VStack(alignment: .leading, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 5) {
                             Text(spotify.playback?.item?.name ?? "Nic nehraje")
-                                .font(.title2.weight(.semibold))
+                                .font(.system(size: 32, weight: .bold))
                                 .foregroundStyle(.white)
                                 .lineLimit(2)
 
-                            Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Připraveno")
-                                .font(.subheadline)
+                            Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
+                                .font(.system(size: 19, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.65))
                                 .lineLimit(1)
                         }
 
-                        VStack(spacing: 6) {
+                        VStack(spacing: 8) {
                             GeometryReader { proxy in
                                 ZStack(alignment: .leading) {
                                     Capsule()
-                                        .fill(Color.white.opacity(0.14))
-                                        .frame(height: 5)
+                                        .fill(Color.white.opacity(0.24))
+                                        .frame(height: 4)
 
                                     Capsule()
                                         .fill(Color.white)
-                                        .frame(width: proxy.size.width * progressFraction, height: 5)
+                                        .frame(width: proxy.size.width * progressFraction, height: 4)
+
+                                    Circle()
+                                        .fill(Color.white)
+                                        .frame(width: 9, height: 9)
+                                        .offset(x: max(min(proxy.size.width * progressFraction - 4.5, proxy.size.width - 9), 0))
                                 }
                             }
-                            .frame(height: 5)
+                            .frame(height: 10)
 
                             HStack {
                                 Text(formatTime(ms: Int(progressMs)))
                                 Spacer()
                                 Text(formatTime(ms: Int(durationMs)))
                             }
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.60))
+                            .font(.system(size: 15, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.62))
                         }
 
-                        HStack(spacing: 22) {
+                        HStack(spacing: 20) {
                             Button {
                                 Task {
                                     await spotify.send("previous", "POST")
                                 }
                             } label: {
                                 Image(systemName: "backward.fill")
-                                    .font(.system(size: 24, weight: .semibold))
+                                    .font(.system(size: 22, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 52, height: 52)
+                                    .frame(width: 68, height: 68)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .fill(Color.white.opacity(0.08))
+                                        Circle()
+                                            .fill(Color.white.opacity(0.15))
                                     )
                             }
                             .buttonStyle(.plain)
@@ -395,11 +427,11 @@ private struct PlayerHomeView: View {
                                 }
                             } label: {
                                 Image(systemName: effectivePlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 26, weight: .semibold))
+                                    .font(.system(size: 28, weight: .bold))
                                     .foregroundStyle(.black)
-                                    .frame(width: 64, height: 52)
+                                    .frame(width: 82, height: 82)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        Circle()
                                             .fill(Color.white)
                                     )
                             }
@@ -411,22 +443,21 @@ private struct PlayerHomeView: View {
                                 }
                             } label: {
                                 Image(systemName: "forward.fill")
-                                    .font(.system(size: 24, weight: .semibold))
+                                    .font(.system(size: 22, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 52, height: 52)
+                                    .frame(width: 68, height: 68)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .fill(Color.white.opacity(0.08))
+                                        Circle()
+                                            .fill(Color.white.opacity(0.15))
                                     )
                             }
                             .buttonStyle(.plain)
                         }
-                        .padding(.top, 2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 2)
 
                 if !spotify.message.isEmpty {
                     Text(spotify.message)
@@ -436,9 +467,9 @@ private struct PlayerHomeView: View {
                 }
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 16)
+        .padding(.horizontal, 26)
+        .padding(.top, 14)
+        .padding(.bottom, 18)
         .onChange(of: spotify.playback?.is_playing) { _, _ in
             optimisticPlaying = nil
         }
@@ -462,9 +493,9 @@ private struct CombinedLibraryMenuView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 14) {
             TopBarView(
-                title: "Knihovna",
+                title: "Playlisty & Alba",
                 showBack: true,
                 onBack: onBack,
                 trailingSystemImage: "arrow.clockwise",
@@ -482,37 +513,34 @@ private struct CombinedLibraryMenuView: View {
                             HStack(spacing: 14) {
                                 SquircleCoverView(
                                     url: item.coverURL,
-                                    size: 56,
-                                    cornerRadius: 14,
+                                    size: 58,
+                                    cornerRadius: 15,
                                     fallbackSymbol: "music.note.list"
                                 )
 
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(item.title)
-                                        .font(.body.weight(.semibold))
+                                        .font(.headline.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .lineLimit(1)
 
                                     Text(item.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.60))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.white.opacity(0.62))
                                         .lineLimit(1)
                                 }
 
                                 Spacer()
 
                                 Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white.opacity(0.45))
                             }
-                            .padding(10)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
                             .background(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .fill(Color.white.opacity(0.06))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                                    )
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .fill(Color.white.opacity(0.10))
                             )
                         }
                         .buttonStyle(.plain)
@@ -521,9 +549,9 @@ private struct CombinedLibraryMenuView: View {
                 .padding(.vertical, 4)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 16)
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+        .padding(.bottom, 18)
     }
 }
 
@@ -536,7 +564,7 @@ private struct EntryDetailView: View {
     @State private var loading = true
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 14) {
             TopBarView(
                 title: entry.title,
                 showBack: true,
@@ -545,22 +573,22 @@ private struct EntryDetailView: View {
                 onTrailing: nil
             )
 
-            HStack(spacing: 14) {
+            HStack(spacing: 16) {
                 SquircleCoverView(
                     url: entry.coverURL,
-                    size: 72,
+                    size: 74,
                     cornerRadius: 18,
                     fallbackSymbol: "music.note"
                 )
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(entry.title)
-                        .font(.headline.weight(.semibold))
+                        .font(.title3.weight(.bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
 
                     Text(entry.subtitle)
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.65))
                         .lineLimit(1)
                 }
@@ -574,24 +602,21 @@ private struct EntryDetailView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "shuffle")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.subheadline.weight(.bold))
                         Text("Shuffle")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.subheadline.weight(.bold))
                     }
                     .foregroundStyle(.black)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.white)
-                    )
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(Capsule().fill(Color.white))
                 }
                 .buttonStyle(.plain)
             }
-            .padding(12)
+            .padding(14)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color.white.opacity(0.06))
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color.white.opacity(0.11))
             )
 
             if loading {
@@ -599,12 +624,12 @@ private struct EntryDetailView: View {
                 ProgressView()
                     .tint(.white)
                 Text("Načítám skladby…")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.60))
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.62))
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 8) {
                         ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                             Button {
                                 Task {
@@ -615,22 +640,22 @@ private struct EntryDetailView: View {
                                     )
                                 }
                             } label: {
-                                HStack(spacing: 12) {
+                                HStack(spacing: 14) {
                                     Text("\(index + 1)")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.45))
-                                        .frame(width: 24, alignment: .leading)
+                                        .font(.subheadline.monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.48))
+                                        .frame(width: 26, alignment: .leading)
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(track.name)
-                                            .font(.subheadline.weight(.medium))
+                                            .font(.body.weight(.semibold))
                                             .foregroundStyle(.white)
                                             .lineLimit(1)
 
                                         if !track.artistSummary.isEmpty {
                                             Text(track.artistSummary)
                                                 .font(.caption)
-                                                .foregroundStyle(.white.opacity(0.58))
+                                                .foregroundStyle(.white.opacity(0.60))
                                                 .lineLimit(1)
                                         }
                                     }
@@ -639,15 +664,15 @@ private struct EntryDetailView: View {
 
                                     if let ms = track.duration_ms {
                                         Text(formatDuration(ms: ms))
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.white.opacity(0.50))
+                                            .font(.subheadline.monospacedDigit())
+                                            .foregroundStyle(.white.opacity(0.55))
                                     }
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.white.opacity(0.04))
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(Color.white.opacity(0.08))
                                 )
                             }
                             .buttonStyle(.plain)
@@ -656,9 +681,9 @@ private struct EntryDetailView: View {
                 }
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 16)
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+        .padding(.bottom, 18)
         .task(id: entry.id) {
             loading = true
             switch entry {
@@ -694,26 +719,23 @@ private struct SquircleCoverView: View {
                 fallback
             default:
                 ZStack {
-                    Color.white.opacity(0.06)
+                    Color.white.opacity(0.08)
                     ProgressView()
-                        .tint(.white.opacity(0.7))
+                        .tint(.white.opacity(0.75))
                 }
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .stroke(Color.white.opacity(0.10), lineWidth: 1)
-        )
+        .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 10)
     }
 
     private var fallback: some View {
         ZStack {
-            Color.white.opacity(0.08)
+            Color.white.opacity(0.10)
             Image(systemName: fallbackSymbol)
-                .font(.system(size: max(size * 0.28, 16), weight: .regular))
-                .foregroundStyle(.white.opacity(0.55))
+                .font(.system(size: max(size * 0.28, 18), weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
         }
     }
 }

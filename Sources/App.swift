@@ -602,8 +602,12 @@ private struct CombinedLibraryMenuView: View {
 
     @State private var searchText = ""
 
-    private var activeContextURI: String? {
-        spotify.playback?.context?.uri
+    private var activeItemCoverURL: URL? {
+        spotify.playback?.item?.album?.images?.first?.url
+    }
+
+    private var activeItemName: String? {
+        spotify.playback?.item?.name
     }
 
     private var combinedItems: [LibraryEntry] {
@@ -646,7 +650,9 @@ private struct CombinedLibraryMenuView: View {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(combinedItems) { item in
-                        let isPlayingContext = activeContextURI == item.contextURI
+                        let isPlayingContext =
+                            (activeItemCoverURL != nil && activeItemCoverURL == item.coverURL) ||
+                            (activeItemName != nil && activeItemName == item.title)
                         Button {
                             onSelectEntry(item)
                         } label: {
@@ -719,10 +725,16 @@ private struct EntryDetailView: View {
 
     private func isCurrentTrack(_ track: TrackItem) -> Bool {
         guard let currentItem = spotify.playback?.item else { return false }
-        if let currentURI = currentItem.uri, !currentURI.isEmpty {
-            return currentURI == track.uri
+        let currentName = currentItem.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trackName = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !currentName.isEmpty, currentName == trackName else { return false }
+
+        let trackArtists = track.artistSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentArtists = currentItem.artists?.map(\.name).joined(separator: ", ").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trackArtists.isEmpty && !currentArtists.isEmpty {
+            return trackArtists == currentArtists
         }
-        return currentItem.name == track.name
+        return true
     }
 
     var body: some View {

@@ -35,13 +35,15 @@ struct ArtistInfo: Decodable {
     let name: String
 }
 
-struct AlbumInfo: Decodable {
+struct AlbumInfo: Decodable, Identifiable {
     let id: String?
     let name: String
     let uri: String
     let images: [CoverImage]?
     let artists: [ArtistInfo]?
 
+    var identifier: String { id ?? uri }
+    var id: String { identifier }
     var coverURL: URL? { images?.first?.url }
     var artistSummary: String {
         artists?.map(\.name).joined(separator: ", ") ?? ""
@@ -55,13 +57,14 @@ struct Playlist: Decodable, Identifiable {
     let images: [CoverImage]?
 
     var identifier: String { id ?? uri }
+    var id: String { identifier }
     var coverURL: URL? { images?.first?.url }
 }
 
 struct SavedAlbum: Decodable, Identifiable {
     let album: AlbumInfo
 
-    var id: String { album.id ?? album.uri }
+    var id: String { album.id }
 }
 
 struct TrackItem: Decodable, Identifiable {
@@ -73,6 +76,7 @@ struct TrackItem: Decodable, Identifiable {
     let album: AlbumInfo?
 
     var identifier: String { "\(uri)-\(name)" }
+    var id: String { identifier }
     var artistSummary: String {
         artists?.map(\.name).joined(separator: ", ") ?? ""
     }

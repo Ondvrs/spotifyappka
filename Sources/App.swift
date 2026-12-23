@@ -1,5 +1,4 @@
 import SwiftUI
-import MapKit
 import CoreLocation
 
 private enum LibraryEntry: Identifiable {
@@ -74,14 +73,23 @@ private enum SplitRatioPreset: String, CaseIterable {
     }
 }
 
+private enum NavProvider: String, CaseIterable, Identifiable {
+    case waze = "Waze"
+    case googleMaps = "Google Maps"
+    case mapyCom = "Mapy.com"
+    case appleMaps = "Apple Maps"
+
+    var id: String { rawValue }
+}
+
 private enum SpotifyGreen {
     static let highlight = Color(red: 0.11, green: 0.73, blue: 0.33)
 }
 
 @MainActor
 private final class CarLocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
-    @Published var userCoordinate: CLLocationCoordinate2D?
-    @Published var statusMessage: String?
+    @Published var coordinateText: String = "Poloha zatím nezjištěna"
+    @Published var lastLocation: CLLocation?
 
     private let manager = CLLocationManager()
 
@@ -89,20 +97,20 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        manager.distanceFilter = 5
+        manager.distanceFilter = 10
     }
 
-    func requestOrRefreshLocation() {
+    func refresh() {
         switch manager.authorizationStatus {
         case .notDetermined:
-            statusMessage = "Potvrď přístup k poloze…"
+            coordinateText = "Vyžaduji povolení polohy…"
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
-            statusMessage = "Hledám polohu…"
+            coordinateText = "Zjišťuji GPS polohu…"
             manager.startUpdatingLocation()
             manager.requestLocation()
         case .denied, .restricted:
-            statusMessage = "Poloha je vypnutá v Nastavení"
+            coordinateText = "Poloha je vypnutá (lze otevřít navigaci bez GPS)"
         @unknown default:
             break
         }
@@ -111,26 +119,31 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
-            statusMessage = "Hledám polohu…"
+            coordinateText = "Zjišťuji GPS polohu…"
             manager.startUpdatingLocation()
             manager.requestLocation()
         case .denied, .restricted:
-            statusMessage = "Poloha je vypnutá v Nastavení"
+            coordinateText = "Poloha je vypnutá (lze otevřít navigaci bez GPS)"
         default:
             break
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        if let latest = locations.last {
-            userCoordinate = latest.coordinate
-            statusMessage = nil
+        if let loc = locations.last {
+            lastLocation = loc
+            let speedKmh = max(loc.speed * 3.6, 0)
+            if loc.speed >= 0 {
+                coordinateText = String(format: "%.4f, %.4f • %.0f km/h", loc.coordinate.latitude, loc.coordinate.longitude, speedKmh)
+            } else {
+                coordinateText = String(format: "%.4f, %.4f", loc.coordinate.latitude, loc.coordinate.longitude)
+            }
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        if userCoordinate == nil {
-            statusMessage = "GPS signál se zatím nenačetl"
+        if lastLocation == nil {
+            coordinateText = "GPS zatím bez signálu"
         }
     }
 }
@@ -268,7 +281,7 @@ private struct MainShellView: View {
     @State private var lastSyncDate: Date = .now
 
     @State private var splitEnabled = true
-    @State private var mapOnLeft = true
+    @State private var navOnLeft = true
     @State private var splitRatio: SplitRatioPreset = .mapLarger
 
     var body: some View {
@@ -282,11 +295,10 @@ private struct MainShellView: View {
                         isLoading: isLoadingInitial,
                         progressMs: currentInterpolatedProgressMs(),
                         splitEnabled: splitEnabled,
-                        mapOnLeft: mapOnLeft,
+                        navOnLeft: navOnLeft,
                         splitRatio: splitRatio,
-                        userCoordinate: locationTracker.userCoordinate,
-                        locationStatusMessage: locationTracker.statusMessage,
-                        onRequestLocation: { locationTracker.requestOrRefreshLocation() },
+                        locationText: locationTracker.coordinateText,
+                        onRefreshLocation: { locationTracker.refresh() },
                         onSeekCompleted: { targetMs in
                             displayProgressMs = targetMs
                             lastSyncDate = .now
@@ -311,14 +323,13 @@ private struct MainShellView: View {
                 HStack(spacing: 8) {
                     if splitEnabled {
                         Button {
-                            mapOnLeft.toggle()
+                            navOnLeft.toggle()
                         } label: {
                             Image(systemName: "arrow.left.arrow.right")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 40, height: 40)
-                                .background(Circle().fill(Color.black.opacity(0.5)))
-                                .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                .background(Circle().fill(Color.white.opacity(0.14)))
                         }
                         .buttonStyle(.plain)
 
@@ -330,8 +341,7 @@ private struct MainShellView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 12)
                                 .frame(height: 40)
-                                .background(Capsule().fill(Color.black.opacity(0.5)))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                .background(Capsule().fill(Color.white.opacity(0.14)))
                         }
                         .buttonStyle(.plain)
                     }
@@ -343,8 +353,7 @@ private struct MainShellView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(splitEnabled ? SpotifyGreen.highlight : .white)
                             .frame(width: 40, height: 40)
-                            .background(Circle().fill(Color.black.opacity(0.5)))
-                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                            .background(Circle().fill(Color.white.opacity(0.14)))
                     }
                     .buttonStyle(.plain)
 
@@ -355,8 +364,7 @@ private struct MainShellView: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 42, height: 42)
-                            .background(Circle().fill(Color.black.opacity(0.5)))
-                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                            .background(Circle().fill(Color.white.opacity(0.16)))
                     }
                     .buttonStyle(.plain)
                 }
@@ -366,7 +374,7 @@ private struct MainShellView: View {
             }
         }
         .onAppear {
-            locationTracker.requestOrRefreshLocation()
+            locationTracker.refresh()
         }
         .task {
             isLoadingInitial = true
@@ -406,7 +414,7 @@ private struct MainShellView: View {
     }
 
     private var displayedRatioLabel: String {
-        let first = mapOnLeft ? splitRatio.firstFraction : (1.0 - splitRatio.firstFraction)
+        let first = navOnLeft ? splitRatio.firstFraction : (1.0 - splitRatio.firstFraction)
         let second = 1.0 - first
         return "\(Int(round(first * 100)))/\(Int(round(second * 100)))"
     }
@@ -484,191 +492,177 @@ private struct TopBarView: View {
     }
 }
 
-private struct CarNavigationMapPane: View {
-    let userCoordinate: CLLocationCoordinate2D?
-    let locationStatusMessage: String?
-    let onRequestLocation: () -> Void
+private struct ExternalNavigationHubPane: View {
+    @Environment(\.openURL) private var openURL
+    let locationText: String
+    let onRefreshLocation: () -> Void
 
-    @State private var cameraPosition: MapCameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
     @State private var destinationQuery = ""
-    @State private var routeStatus: String?
-    @State private var routePolyline: MKPolyline?
-    @State private var routeDestinationCoordinate: CLLocationCoordinate2D?
-    @State private var routeSummary: String?
+    @State private var selectedProvider: NavProvider = .waze
+    @State private var actionFeedback: String?
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Map(position: $cameraPosition) {
-                UserAnnotation()
-                if let dest = routeDestinationCoordinate {
-                    Marker(destinationQuery.isEmpty ? "Cíl" : destinationQuery, coordinate: dest)
-                        .tint(.blue)
-                }
-                if let polyline = routePolyline {
-                    MapPolyline(polyline)
-                        .stroke(Color.blue, lineWidth: 5)
-                }
-            }
-            .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .including([.gasStation, .parking, .restaurant])))
-            .mapControls {
-                MapCompass()
-            }
-            .overlay(alignment: .topTrailing) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "location.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+
+                Text(locationText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
+
+                Spacer()
+
                 Button {
-                    onRequestLocation()
-                    cameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
+                    onRefreshLocation()
                 } label: {
-                    Image(systemName: "location.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                    Text("GPS")
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 42, height: 42)
-                        .background(Circle().fill(Color.black.opacity(0.65)))
-                        .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.white.opacity(0.14)))
                 }
                 .buttonStyle(.plain)
-                .padding(10)
             }
 
-            VStack(spacing: 6) {
-                if let summary = routeSummary {
-                    HStack(spacing: 8) {
-                        Text(summary)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                        Button {
-                            routePolyline = nil
-                            routeDestinationCoordinate = nil
-                            routeSummary = nil
-                            routeStatus = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.75))
-                        }
-                        .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.6))
+
+                TextField("Cíl (volitelné)…", text: $destinationQuery)
+                    .textInputAutocapitalization(.words)
+                    .autocorrectionDisabled()
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .onSubmit {
+                        launch(provider: selectedProvider)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.black.opacity(0.75)))
-                }
 
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-
-                    TextField("Kam navigovat…", text: $destinationQuery)
-                        .textInputAutocapitalization(.words)
-                        .autocorrectionDisabled()
-                        .font(.subheadline)
-                        .foregroundStyle(.white)
-                        .onSubmit {
-                            calculateAndShowRoute()
-                        }
-
+                if !destinationQuery.isEmpty {
                     Button {
-                        calculateAndShowRoute()
+                        destinationQuery = ""
                     } label: {
-                        Text("Trasa")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(Color.white))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.black.opacity(0.75))
-                )
-
-                if let info = routeStatus ?? locationStatusMessage {
-                    Button {
-                        onRequestLocation()
-                        cameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
-                    } label: {
-                        Text(info)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.black.opacity(0.68)))
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.white.opacity(0.55))
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.white.opacity(0.09))
+            )
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(NavProvider.allCases) { provider in
+                    Button {
+                        selectedProvider = provider
+                        launch(provider: provider)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
+                                .font(.caption.weight(.bold))
+                            Text(provider.rawValue)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(selectedProvider == provider ? .black : .white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(selectedProvider == provider ? Color.white : Color.white.opacity(0.12))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let actionFeedback {
+                Text(actionFeedback)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .lineLimit(2)
+            }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .background(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color.white.opacity(0.07))
+        )
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .stroke(Color.white.opacity(0.12), lineWidth: 1)
         }
         .clipped()
-        .onAppear {
-            onRequestLocation()
-            cameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
-        }
     }
 
-    private func calculateAndShowRoute() {
+    private func launch(provider: NavProvider) {
         let trimmed = destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            routeStatus = "Zadej cíl cesty"
-            return
-        }
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
 
-        onRequestLocation()
-        routeStatus = "Hledám trasu…"
-
-        let searchRequest = MKLocalSearch.Request()
-        searchRequest.naturalLanguageQuery = trimmed
-        if let coord = userCoordinate {
-            searchRequest.region = MKCoordinateRegion(
-                center: coord,
-                span: MKCoordinateSpan(latitudeDelta: 0.35, longitudeDelta: 0.35)
-            )
-        }
-
-        MKLocalSearch(request: searchRequest).start { response, _ in
-            guard let destinationItem = response?.mapItems.first else {
-                routeStatus = "Cíl nenalezen"
-                return
-            }
-
-            let sourceItem: MKMapItem
-            if let coord = userCoordinate {
-                sourceItem = MKMapItem(placemark: MKPlacemark(coordinate: coord))
+        let candidates: [URL]
+        switch provider {
+        case .waze:
+            if trimmed.isEmpty {
+                candidates = [
+                    URL(string: "waze://"),
+                    URL(string: "https://waze.com/ul")
+                ].compactMap { $0 }
             } else {
-                sourceItem = MKMapItem.forCurrentLocation()
+                candidates = [
+                    URL(string: "waze://?q=\(encoded)&navigate=yes"),
+                    URL(string: "https://waze.com/ul?q=\(encoded)&navigate=yes")
+                ].compactMap { $0 }
             }
+        case .googleMaps:
+            if trimmed.isEmpty {
+                candidates = [
+                    URL(string: "comgooglemaps://"),
+                    URL(string: "https://www.google.com/maps")
+                ].compactMap { $0 }
+            } else {
+                candidates = [
+                    URL(string: "comgooglemaps://?daddr=\(encoded)&directionsmode=driving"),
+                    URL(string: "https://www.google.com/maps/dir/?api=1&destination=\(encoded)&travelmode=driving")
+                ].compactMap { $0 }
+            }
+        case .mapyCom:
+            if trimmed.isEmpty {
+                candidates = [
+                    URL(string: "https://mapy.com")
+                ].compactMap { $0 }
+            } else {
+                candidates = [
+                    URL(string: "https://mapy.com/fnc/v1/search?query=\(encoded)")
+                ].compactMap { $0 }
+            }
+        case .appleMaps:
+            if trimmed.isEmpty {
+                candidates = [
+                    URL(string: "maps://")
+                ].compactMap { $0 }
+            } else {
+                candidates = [
+                    URL(string: "maps://?daddr=\(encoded)&dirflg=d")
+                ].compactMap { $0 }
+            }
+        }
 
-            let directionsRequest = MKDirections.Request()
-            directionsRequest.source = sourceItem
-            directionsRequest.destination = destinationItem
-            directionsRequest.transportType = .automobile
-
-            MKDirections(request: directionsRequest).calculate { dirResponse, _ in
-                guard let route = dirResponse?.routes.first else {
-                    routeDestinationCoordinate = destinationItem.placemark.coordinate
-                    routeStatus = "Trasa nenalezena, označen cíl"
-                    return
-                }
-
-                routeDestinationCoordinate = destinationItem.placemark.coordinate
-                routePolyline = route.polyline
-                routeStatus = nil
-
-                let km = route.distance / 1000.0
-                let mins = Int(round(route.expectedTravelTime / 60.0))
-                routeSummary = String(format: "%.1f km • %d min", km, mins)
-
-                let rect = route.polyline.boundingMapRect
-                let paddedRect = rect.insetBy(dx: -rect.size.width * 0.18, dy: -rect.size.height * 0.18)
-                cameraPosition = .rect(paddedRect)
+        guard let targetURL = candidates.first else { return }
+        actionFeedback = "Otevírám \(provider.rawValue)…"
+        openURL(targetURL) { accepted in
+            if !accepted, candidates.count > 1 {
+                openURL(candidates[1])
+            } else if !accepted {
+                actionFeedback = "Aplikace \(provider.rawValue) se nepodařila otevřít"
             }
         }
     }
@@ -679,11 +673,10 @@ private struct PlayerWorkspaceView: View {
     let isLoading: Bool
     let progressMs: Double
     let splitEnabled: Bool
-    let mapOnLeft: Bool
+    let navOnLeft: Bool
     let splitRatio: SplitRatioPreset
-    let userCoordinate: CLLocationCoordinate2D?
-    let locationStatusMessage: String?
-    let onRequestLocation: () -> Void
+    let locationText: String
+    let onRefreshLocation: () -> Void
     let onSeekCompleted: (Double) -> Void
 
     var body: some View {
@@ -704,11 +697,10 @@ private struct PlayerWorkspaceView: View {
                     let secondWidth = max(usableWidth - firstWidth, 120)
 
                     HStack(spacing: spacing) {
-                        if mapOnLeft {
-                            CarNavigationMapPane(
-                                userCoordinate: userCoordinate,
-                                locationStatusMessage: locationStatusMessage,
-                                onRequestLocation: onRequestLocation
+                        if navOnLeft {
+                            ExternalNavigationHubPane(
+                                locationText: locationText,
+                                onRefreshLocation: onRefreshLocation
                             )
                             .frame(width: firstWidth)
                             .clipped()
@@ -731,10 +723,9 @@ private struct PlayerWorkspaceView: View {
                             .frame(width: firstWidth)
                             .clipped()
 
-                            CarNavigationMapPane(
-                                userCoordinate: userCoordinate,
-                                locationStatusMessage: locationStatusMessage,
-                                onRequestLocation: onRequestLocation
+                            ExternalNavigationHubPane(
+                                locationText: locationText,
+                                onRefreshLocation: onRefreshLocation
                             )
                             .frame(width: secondWidth)
                             .clipped()

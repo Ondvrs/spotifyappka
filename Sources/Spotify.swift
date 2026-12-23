@@ -27,13 +27,76 @@ struct Playback: Decodable {
     let item: Item?
 }
 
-struct Playlist: Decodable {
+struct CoverImage: Decodable {
+    let url: URL
+}
+
+struct ArtistInfo: Decodable {
+    let name: String
+}
+
+struct AlbumInfo: Decodable {
+    let id: String?
     let name: String
     let uri: String
+    let images: [CoverImage]?
+    let artists: [ArtistInfo]?
+
+    var coverURL: URL? { images?.first?.url }
+    var artistSummary: String {
+        artists?.map(\.name).joined(separator: ", ") ?? ""
+    }
+}
+
+struct Playlist: Decodable, Identifiable {
+    let id: String?
+    let name: String
+    let uri: String
+    let images: [CoverImage]?
+
+    var identifier: String { id ?? uri }
+    var coverURL: URL? { images?.first?.url }
+}
+
+struct SavedAlbum: Decodable, Identifiable {
+    let album: AlbumInfo
+
+    var id: String { album.id ?? album.uri }
+}
+
+struct TrackItem: Decodable, Identifiable {
+    let id: String?
+    let name: String
+    let uri: String
+    let duration_ms: Int?
+    let artists: [ArtistInfo]?
+    let album: AlbumInfo?
+
+    var identifier: String { "\(uri)-\(name)" }
+    var artistSummary: String {
+        artists?.map(\.name).joined(separator: ", ") ?? ""
+    }
+    var coverURL: URL? { album?.coverURL }
 }
 
 private struct PlaylistPage: Decodable {
     let items: [Playlist]
+}
+
+private struct SavedAlbumPage: Decodable {
+    let items: [SavedAlbum]
+}
+
+private struct PlaylistTrackEntry: Decodable {
+    let track: TrackItem?
+}
+
+private struct PlaylistTracksPage: Decodable {
+    let items: [PlaylistTrackEntry]
+}
+
+private struct AlbumTracksPage: Decodable {
+    let items: [TrackItem]
 }
 
 private struct DevicesResponse: Decodable {
@@ -46,6 +109,7 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
     @Published var loggedIn = false
     @Published var playback: Playback?
     @Published var playlists: [Playlist] = []
+    @Published var albums: [AlbumInfo] = []
     @Published var message = ""
 
     private let redirect = "cz.ondra.carplayer://callback"
@@ -98,7 +162,10 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             .init(name: "redirect_uri", value: redirect),
             .init(name: "code_challenge_method", value: "S256"),
             .init(name: "code_challenge", value: challenge),
-            .init(name: "scope", value: "user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative")
+            .init(
+                name: "scope",
+                value: "user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative user-library-read"
+            )
         ]
 
         guard let authURL = comps.url else { return }
@@ -133,6 +200,7 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
         refreshTok = nil
         playback = nil
         playlists = []
+        albums = []
         loggedIn = false
     }
 
@@ -152,12 +220,108 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
         }
     }
 
+    func loadLibrary() async {
+        guard loggedIn else { return }
+        async let plTask: Void = loadPlaylists()
+        async let alTask: Void = loadAlbums()
+        _ = await (plTask, alTask)
+    }
+
     func loadPlaylists() async {
         guard loggedIn else { return }
         do {
             let data = try await authedRequest(path: "v1/me/playlists?limit=50", method: "GET")
             let page = try JSONDecoder().decode(PlaylistPage.self, from: data)
             playlists = page.items
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func loadAlbums() async {
+        guard loggedIn else { return }
+        do {
+            let data = try await authedRequest(path: "v1/me/albums?limit=50", method: "GET")
+            let page = try JSONDecoder().decode(SavedAlbumPage.self, from: data)
+            albums = page.items.map(\.album)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func fetchPlaylistTracks(playlist: Playlist) async -> [TrackItem] {
+        guard loggedIn, let id = playlist.id else { return [] }
+        do {
+            let data = try await authedRequest(path: "v1/playlists/\(id)/tracks?limit=100", method: "GET")
+            let page = try JSONDecoder().decode(PlaylistTracksPage.self, from: data)
+            return page.items.compactMap(\.track).filter { !$0.uri.isEmpty }
+        } catch {
+            message = error.localizedDescription
+            return []
+        }
+    }
+
+    func fetchAlbumTracks(album: AlbumInfo) async -> [TrackItem] {
+        guard loggedIn, let id = album.id else { return [] }
+        do {
+            let data = try await authedRequest(path: "v1/albums/\(id)/tracks?limit=50", method: "GET")
+            let page = try JSONDecoder().decode(AlbumTracksPage.self, from: data)
+            return page.items.map { item in
+                TrackItem(
+                    id: item.id,
+                    name: item.name,
+                    uri: item.uri,
+                    duration_ms: item.duration_ms,
+                    artists: item.artists,
+                    album: album
+                )
+            }
+        } catch {
+            message = error.localizedDescription
+            return []
+        }
+    }
+
+    func playContext(contextURI: String, trackIndex: Int? = nil, shuffle: Bool = false) async {
+        guard loggedIn else { return }
+
+        var payload: [String: Any] = ["context_uri": contextURI]
+        if let trackIndex {
+            payload["offset"] = ["position": max(trackIndex, 0)]
+        }
+        let body = try? JSONSerialization.data(withJSONObject: payload)
+
+        do {
+            _ = try await authedRequest(
+                path: "v1/me/player/shuffle?state=\(shuffle ? "true" : "false")",
+                method: "PUT"
+            )
+            _ = try await authedRequest(path: "v1/me/player/play", method: "PUT", body: body)
+            message = ""
+            try? await Task.sleep(for: .milliseconds(300))
+            await refresh()
+        } catch let apiError as APIError where apiError.statusCode == 404 {
+            if let deviceID = await firstDeviceID() {
+                do {
+                    _ = try await authedRequest(
+                        path: "v1/me/player/shuffle?state=\(shuffle ? "true" : "false")&device_id=\(deviceID)",
+                        method: "PUT"
+                    )
+                    _ = try await authedRequest(
+                        path: "v1/me/player/play?device_id=\(deviceID)",
+                        method: "PUT",
+                        body: body
+                    )
+                    message = ""
+                    try? await Task.sleep(for: .milliseconds(300))
+                    await refresh()
+                    return
+                } catch {
+                    message = error.localizedDescription
+                }
+            } else {
+                message = "Otevři Spotify na některém zařízení."
+            }
         } catch {
             message = error.localizedDescription
         }
@@ -279,6 +443,7 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             loggedIn = true
             message = ""
             await refresh()
+            await loadLibrary()
         } catch {
             message = error.localizedDescription
         }

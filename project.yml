@@ -10,11 +10,13 @@ targets:
       - path: Sources
     scheme: {}
     settings:
-      SWIFT_VERSION: "5.0"
-      TARGETED_DEVICE_FAMILY: "1"
+      base:
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
     info:
       path: Info.plist
       properties:
+        CFBundleDisplayName: CarPlayer
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationLandscapeLeft

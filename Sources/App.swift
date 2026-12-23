@@ -1,4 +1,6 @@
 import SwiftUI
+import MapKit
+import CoreLocation
 
 private enum LibraryEntry: Identifiable {
     case playlist(Playlist)
@@ -50,8 +52,67 @@ private enum ActiveScreen {
     case detail(LibraryEntry)
 }
 
+private enum SplitRatioPreset: String, CaseIterable {
+    case mapLarger = "60 / 40"
+    case balanced = "50 / 50"
+    case playerLarger = "40 / 60"
+
+    var firstFraction: CGFloat {
+        switch self {
+        case .mapLarger: return 0.60
+        case .balanced: return 0.50
+        case .playerLarger: return 0.40
+        }
+    }
+
+    var next: SplitRatioPreset {
+        switch self {
+        case .mapLarger: return .balanced
+        case .balanced: return .playerLarger
+        case .playerLarger: return .mapLarger
+        }
+    }
+}
+
 private enum SpotifyGreen {
     static let highlight = Color(red: 0.11, green: 0.73, blue: 0.33)
+}
+
+@MainActor
+private final class CarLocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var userCoordinate: CLLocationCoordinate2D?
+
+    private let manager = CLLocationManager()
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager.distanceFilter = 10
+    }
+
+    func start() {
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            manager.startUpdatingLocation()
+        default:
+            break
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {
+            manager.startUpdatingLocation()
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        if let latest = locations.last {
+            userCoordinate = latest.coordinate
+        }
+    }
 }
 
 @main
@@ -179,10 +240,16 @@ private struct AppleBackdropView: View {
 
 private struct MainShellView: View {
     @EnvironmentObject private var spotify: Spotify
+    @StateObject private var locationTracker = CarLocationTracker()
+
     @State private var screen: ActiveScreen = .player
     @State private var isLoadingInitial = true
     @State private var displayProgressMs: Double = 0
     @State private var lastSyncDate: Date = .now
+
+    @State private var splitEnabled = true
+    @State private var mapOnLeft = true
+    @State private var splitRatio: SplitRatioPreset = .mapLarger
 
     var body: some View {
         ZStack {
@@ -191,9 +258,13 @@ private struct MainShellView: View {
             Group {
                 switch screen {
                 case .player:
-                    PlayerHomeView(
+                    PlayerWorkspaceView(
                         isLoading: isLoadingInitial,
                         progressMs: currentInterpolatedProgressMs(),
+                        splitEnabled: splitEnabled,
+                        mapOnLeft: mapOnLeft,
+                        splitRatio: splitRatio,
+                        userCoordinate: locationTracker.userCoordinate,
                         onSeekCompleted: { targetMs in
                             displayProgressMs = targetMs
                             lastSyncDate = .now
@@ -215,20 +286,61 @@ private struct MainShellView: View {
         }
         .overlay(alignment: .topTrailing) {
             if case .player = screen {
-                Button {
-                    screen = .menu
-                } label: {
-                    Image(systemName: "list.bullet")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 42, height: 42)
-                        .background(Circle().fill(Color.white.opacity(0.16)))
+                HStack(spacing: 8) {
+                    if splitEnabled {
+                        Button {
+                            mapOnLeft.toggle()
+                        } label: {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Circle().fill(Color.white.opacity(0.16)))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            splitRatio = splitRatio.next
+                        } label: {
+                            Text(displayedRatioLabel)
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .frame(height: 38)
+                                .background(Capsule().fill(Color.white.opacity(0.16)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        splitEnabled.toggle()
+                    } label: {
+                        Image(systemName: splitEnabled ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(splitEnabled ? SpotifyGreen.highlight : .white)
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill(Color.white.opacity(0.16)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        screen = .menu
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 42, height: 42)
+                            .background(Circle().fill(Color.white.opacity(0.18)))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 .padding(.top, 10)
                 .padding(.trailing, 20)
                 .zIndex(10)
             }
+        }
+        .onAppear {
+            locationTracker.start()
         }
         .task {
             isLoadingInitial = true
@@ -265,6 +377,12 @@ private struct MainShellView: View {
                 }
             }
         }
+    }
+
+    private var displayedRatioLabel: String {
+        let first = mapOnLeft ? splitRatio.firstFraction : (1.0 - splitRatio.firstFraction)
+        let second = 1.0 - first
+        return "\(Int(round(first * 100)))/\(Int(round(second * 100)))"
     }
 
     private func syncProgressFromPlayback() {
@@ -340,10 +458,129 @@ private struct TopBarView: View {
     }
 }
 
-private struct PlayerHomeView: View {
+private struct CarNavigationMapPane: View {
+    let userCoordinate: CLLocationCoordinate2D?
+
+    @State private var cameraPosition: MapCameraPosition = .region(
+        MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: 50.659, longitude: 13.829),
+            span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03)
+        )
+    )
+
+    var body: some View {
+        Map(position: $cameraPosition) {
+            UserAnnotation()
+        }
+        .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .including([.gasStation, .parking, .restaurant])))
+        .mapControls {
+            MapUserLocationButton()
+            MapCompass()
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+        }
+        .onChange(of: userCoordinate?.latitude) { _, _ in
+            centerOnUserIfAvailable()
+        }
+        .onChange(of: userCoordinate?.longitude) { _, _ in
+            centerOnUserIfAvailable()
+        }
+    }
+
+    private func centerOnUserIfAvailable() {
+        guard let coord = userCoordinate else { return }
+        cameraPosition = .region(
+            MKCoordinateRegion(
+                center: coord,
+                span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
+            )
+        )
+    }
+}
+
+private struct PlayerWorkspaceView: View {
     @EnvironmentObject private var spotify: Spotify
     let isLoading: Bool
     let progressMs: Double
+    let splitEnabled: Bool
+    let mapOnLeft: Bool
+    let splitRatio: SplitRatioPreset
+    let userCoordinate: CLLocationCoordinate2D?
+    let onSeekCompleted: (Double) -> Void
+
+    var body: some View {
+        Group {
+            if isLoading && spotify.playback?.item == nil {
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .tint(.white)
+                    Text("Načítám přehrávání…")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+            } else if splitEnabled {
+                GeometryReader { proxy in
+                    let spacing: CGFloat = 14
+                    let usableWidth = max(proxy.size.width - 40 - spacing, 200)
+                    let firstWidth = usableWidth * splitRatio.firstFraction
+                    let secondWidth = max(usableWidth - firstWidth, 120)
+
+                    HStack(spacing: spacing) {
+                        if mapOnLeft {
+                            CarNavigationMapPane(userCoordinate: userCoordinate)
+                                .frame(width: firstWidth)
+
+                            PlayerControlsPane(
+                                progressMs: progressMs,
+                                compact: true,
+                                onSeekCompleted: onSeekCompleted
+                            )
+                            .frame(width: secondWidth)
+                        } else {
+                            PlayerControlsPane(
+                                progressMs: progressMs,
+                                compact: true,
+                                onSeekCompleted: onSeekCompleted
+                            )
+                            .frame(width: firstWidth)
+
+                            CarNavigationMapPane(userCoordinate: userCoordinate)
+                                .frame(width: secondWidth)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 56)
+                    .padding(.bottom, 14)
+                }
+            } else {
+                PlayerControlsPane(
+                    progressMs: progressMs,
+                    compact: false,
+                    onSeekCompleted: onSeekCompleted
+                )
+                .padding(.horizontal, 24)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !spotify.message.isEmpty {
+                Text(spotify.message)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+                    .padding(.bottom, 6)
+            }
+        }
+    }
+}
+
+private struct PlayerControlsPane: View {
+    @EnvironmentObject private var spotify: Spotify
+    let progressMs: Double
+    let compact: Bool
     let onSeekCompleted: (Double) -> Void
 
     @State private var optimisticPlaying: Bool?
@@ -378,205 +615,187 @@ private struct PlayerHomeView: View {
     }
 
     var body: some View {
-        Group {
-            if isLoading && spotify.playback?.item == nil {
-                VStack(spacing: 10) {
-                    ProgressView()
-                        .tint(.white)
-                    Text("Načítám přehrávání…")
-                        .font(.subheadline)
+        let coverSize: CGFloat = compact ? 92 : 184
+        let coverRadius: CGFloat = compact ? 20 : 32
+        let titleSize: CGFloat = compact ? 20 : 28
+        let artistSize: CGFloat = compact ? 14 : 17
+
+        HStack(alignment: .center, spacing: compact ? 14 : 28) {
+            SquircleCoverView(
+                url: spotify.playback?.item?.album?.images?.first?.url,
+                size: coverSize,
+                cornerRadius: coverRadius,
+                fallbackSymbol: "music.note"
+            )
+
+            VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(spotify.playback?.item?.name ?? "Nic nehraje")
+                        .font(.system(size: titleSize, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(compact ? 1 : 2)
+
+                    Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
+                        .font(.system(size: artistSize, weight: .medium))
                         .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
                 }
-            } else {
-                HStack(alignment: .center, spacing: 28) {
-                    SquircleCoverView(
-                        url: spotify.playback?.item?.album?.images?.first?.url,
-                        size: 184,
-                        cornerRadius: 32,
-                        fallbackSymbol: "music.note"
-                    )
 
-                    VStack(alignment: .leading, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(spotify.playback?.item?.name ?? "Nic nehraje")
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
+                VStack(spacing: 4) {
+                    GeometryReader { proxy in
+                        let width = max(proxy.size.width, 1)
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.white.opacity(0.22))
+                                .frame(height: isDraggingProgress ? 6 : 4)
 
-                            Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
-                                .font(.system(size: 17, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.65))
-                                .lineLimit(1)
-                        }
+                            Capsule()
+                                .fill(Color.white)
+                                .frame(width: max(width * progressFraction, 0), height: isDraggingProgress ? 6 : 4)
 
-                        VStack(spacing: 6) {
-                            GeometryReader { proxy in
-                                let width = max(proxy.size.width, 1)
-                                ZStack(alignment: .leading) {
-                                    Capsule()
-                                        .fill(Color.white.opacity(0.22))
-                                        .frame(height: isDraggingProgress ? 6 : 4)
-
-                                    Capsule()
-                                        .fill(Color.white)
-                                        .frame(width: max(width * progressFraction, 0), height: isDraggingProgress ? 6 : 4)
-
-                                    Circle()
-                                        .fill(Color.white)
-                                        .frame(width: isDraggingProgress ? 14 : 10, height: isDraggingProgress ? 14 : 10)
-                                        .offset(
-                                            x: max(
-                                                min(
-                                                    width * progressFraction - (isDraggingProgress ? 7 : 5),
-                                                    width - (isDraggingProgress ? 14 : 10)
-                                                ),
-                                                0
-                                            )
-                                        )
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .contentShape(Rectangle())
-                                .gesture(
-                                    DragGesture(minimumDistance: 0)
-                                        .onChanged { value in
-                                            guard durationMs > 0 else { return }
-                                            let fraction = min(max(value.location.x / width, 0), 1)
-                                            isDraggingProgress = true
-                                            dragProgressMs = fraction * durationMs
-                                        }
-                                        .onEnded { value in
-                                            guard durationMs > 0 else {
-                                                isDraggingProgress = false
-                                                return
-                                            }
-                                            let fraction = min(max(value.location.x / width, 0), 1)
-                                            let targetMs = (fraction * durationMs).rounded()
-                                            dragProgressMs = targetMs
-                                            isDraggingProgress = false
-                                            onSeekCompleted(targetMs)
-                                            Task {
-                                                await spotify.send("seek?position_ms=\(Int(targetMs))", "PUT")
-                                                await spotify.refresh()
-                                            }
-                                        }
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: isDraggingProgress ? 14 : 10, height: isDraggingProgress ? 14 : 10)
+                                .offset(
+                                    x: max(
+                                        min(
+                                            width * progressFraction - (isDraggingProgress ? 7 : 5),
+                                            width - (isDraggingProgress ? 14 : 10)
+                                        ),
+                                        0
+                                    )
                                 )
-                            }
-                            .frame(height: 22)
-
-                            HStack {
-                                Text(formatTime(ms: Int(activeProgressMs)))
-                                Spacer()
-                                Text(formatTime(ms: Int(durationMs)))
-                            }
-                            .font(.system(size: 14, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.62))
                         }
-
-                        HStack(spacing: 14) {
-                            Button {
-                                let nextState = !shuffleEnabled
-                                optimisticShuffle = nextState
-                                Task {
-                                    await spotify.send("shuffle?state=\(nextState ? "true" : "false")", "PUT")
-                                    await spotify.refresh()
-                                    optimisticShuffle = nil
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { value in
+                                    guard durationMs > 0 else { return }
+                                    let fraction = min(max(value.location.x / width, 0), 1)
+                                    isDraggingProgress = true
+                                    dragProgressMs = fraction * durationMs
                                 }
-                            } label: {
-                                Image(systemName: "shuffle")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(shuffleEnabled ? SpotifyGreen.highlight : .white.opacity(0.75))
-                                    .frame(width: 48, height: 48)
-                                    .background(
-                                        Circle()
-                                            .fill(shuffleEnabled ? SpotifyGreen.highlight.opacity(0.18) : Color.white.opacity(0.12))
-                                    )
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                Task {
-                                    await spotify.send("previous", "POST")
-                                    await spotify.refresh()
+                                .onEnded { value in
+                                    guard durationMs > 0 else {
+                                        isDraggingProgress = false
+                                        return
+                                    }
+                                    let fraction = min(max(value.location.x / width, 0), 1)
+                                    let targetMs = (fraction * durationMs).rounded()
+                                    dragProgressMs = targetMs
+                                    isDraggingProgress = false
+                                    onSeekCompleted(targetMs)
+                                    Task {
+                                        await spotify.send("seek?position_ms=\(Int(targetMs))", "PUT")
+                                        await spotify.refresh()
+                                    }
                                 }
-                            } label: {
-                                Image(systemName: "backward.fill")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 58, height: 58)
-                                    .background(Circle().fill(Color.white.opacity(0.14)))
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                let targetPlaying = !effectivePlaying
-                                optimisticPlaying = targetPlaying
-                                Task {
-                                    await spotify.send(targetPlaying ? "play" : "pause", "PUT")
-                                    optimisticPlaying = nil
-                                }
-                            } label: {
-                                Image(systemName: effectivePlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 25, weight: .bold))
-                                    .foregroundStyle(.black)
-                                    .frame(width: 72, height: 72)
-                                    .background(Circle().fill(Color.white))
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                Task {
-                                    await spotify.send("next", "POST")
-                                    await spotify.refresh()
-                                }
-                            } label: {
-                                Image(systemName: "forward.fill")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 58, height: 58)
-                                    .background(Circle().fill(Color.white.opacity(0.14)))
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                let nextMode: String
-                                switch repeatMode {
-                                case "off": nextMode = "context"
-                                case "context": nextMode = "track"
-                                default: nextMode = "off"
-                                }
-                                optimisticRepeatMode = nextMode
-                                Task {
-                                    await spotify.send("repeat?state=\(nextMode)", "PUT")
-                                    await spotify.refresh()
-                                    optimisticRepeatMode = nil
-                                }
-                            } label: {
-                                Image(systemName: repeatMode == "track" ? "repeat.1" : "repeat")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(repeatMode == "off" ? .white.opacity(0.75) : SpotifyGreen.highlight)
-                                    .frame(width: 48, height: 48)
-                                    .background(
-                                        Circle()
-                                            .fill(repeatMode == "off" ? Color.white.opacity(0.12) : SpotifyGreen.highlight.opacity(0.18))
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        )
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 22)
+
+                    HStack {
+                        Text(formatTime(ms: Int(activeProgressMs)))
+                        Spacer()
+                        Text(formatTime(ms: Int(durationMs)))
+                    }
+                    .font(.system(size: compact ? 12 : 14, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.62))
                 }
-                .padding(.horizontal, 24)
+
+                HStack(spacing: compact ? 10 : 14) {
+                    Button {
+                        let nextState = !shuffleEnabled
+                        optimisticShuffle = nextState
+                        Task {
+                            await spotify.send("shuffle?state=\(nextState ? "true" : "false")", "PUT")
+                            await spotify.refresh()
+                            optimisticShuffle = nil
+                        }
+                    } label: {
+                        Image(systemName: "shuffle")
+                            .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                            .foregroundStyle(shuffleEnabled ? SpotifyGreen.highlight : .white.opacity(0.75))
+                            .frame(width: compact ? 42 : 48, height: compact ? 42 : 48)
+                            .background(
+                                Circle()
+                                    .fill(shuffleEnabled ? SpotifyGreen.highlight.opacity(0.18) : Color.white.opacity(0.12))
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Task {
+                            await spotify.send("previous", "POST")
+                            await spotify.refresh()
+                        }
+                    } label: {
+                        Image(systemName: "backward.fill")
+                            .font(.system(size: compact ? 17 : 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: compact ? 48 : 58, height: compact ? 48 : 58)
+                            .background(Circle().fill(Color.white.opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let targetPlaying = !effectivePlaying
+                        optimisticPlaying = targetPlaying
+                        Task {
+                            await spotify.send(targetPlaying ? "play" : "pause", "PUT")
+                            optimisticPlaying = nil
+                        }
+                    } label: {
+                        Image(systemName: effectivePlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: compact ? 20 : 25, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: compact ? 58 : 72, height: compact ? 58 : 72)
+                            .background(Circle().fill(Color.white))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Task {
+                            await spotify.send("next", "POST")
+                            await spotify.refresh()
+                        }
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: compact ? 17 : 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: compact ? 48 : 58, height: compact ? 48 : 58)
+                            .background(Circle().fill(Color.white.opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let nextMode: String
+                        switch repeatMode {
+                        case "off": nextMode = "context"
+                        case "context": nextMode = "track"
+                        default: nextMode = "off"
+                        }
+                        optimisticRepeatMode = nextMode
+                        Task {
+                            await spotify.send("repeat?state=\(nextMode)", "PUT")
+                            await spotify.refresh()
+                            optimisticRepeatMode = nil
+                        }
+                    } label: {
+                        Image(systemName: repeatMode == "track" ? "repeat.1" : "repeat")
+                            .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                            .foregroundStyle(repeatMode == "off" ? .white.opacity(0.75) : SpotifyGreen.highlight)
+                            .frame(width: compact ? 42 : 48, height: compact ? 42 : 48)
+                            .background(
+                                Circle()
+                                    .fill(repeatMode == "off" ? Color.white.opacity(0.12) : SpotifyGreen.highlight.opacity(0.18))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !spotify.message.isEmpty {
-                Text(spotify.message)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(1)
-                    .padding(.bottom, 6)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onChange(of: spotify.playback?.is_playing) { _, _ in
             optimisticPlaying = nil

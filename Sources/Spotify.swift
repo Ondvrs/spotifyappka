@@ -1,0 +1,325 @@
+import Foundation
+import AuthenticationServices
+import CryptoKit
+import UIKit
+
+struct Playback: Decodable {
+    struct Item: Decodable {
+        struct Album: Decodable {
+            struct Image: Decodable { let url: URL }
+            let images: [Image]?
+        }
+        struct Artist: Decodable { let name: String }
+        let name: String
+        let duration_ms: Int?
+        let album: Album?
+        let artists: [Artist]?
+    }
+    let is_playing: Bool?
+    let progress_ms: Int?
+    let item: Item?
+}
+
+struct Playlist: Decodable {
+    let name: String
+    let uri: String
+}
+
+private struct PlaylistPage: Decodable {
+    let items: [Playlist]
+}
+
+private struct DevicesResponse: Decodable {
+    struct Device: Decodable { let id: String? }
+    let devices: [Device]
+}
+
+@MainActor
+final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
+    @Published var loggedIn = false
+    @Published var playback: Playback?
+    @Published var playlists: [Playlist] = []
+    @Published var message = ""
+
+    private let redirect = "cz.ondra.carplayer://callback"
+    private var authSession: ASWebAuthenticationSession?
+    private var verifier = ""
+
+    private var token: String? {
+        get { UserDefaults.standard.string(forKey: "sp_tok") }
+        set { UserDefaults.standard.set(newValue, forKey: "sp_tok") }
+    }
+
+    private var refreshTok: String? {
+        get { UserDefaults.standard.string(forKey: "sp_ref") }
+        set { UserDefaults.standard.set(newValue, forKey: "sp_ref") }
+    }
+
+    private var client: String {
+        get { UserDefaults.standard.string(forKey: "client") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "client") }
+    }
+
+    override init() {
+        super.init()
+        loggedIn = token != nil || refreshTok != nil
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+    }
+
+    func login(clientID: String) {
+        let trimmed = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            message = "Zadej Spotify Client ID."
+            return
+        }
+        client = trimmed
+        message = ""
+
+        verifier = Self.randomString(64)
+        let challenge = Self.codeChallenge(verifier: verifier)
+
+        var comps = URLComponents(string: "https://accounts.spotify.com/authorize")!
+        comps.queryItems = [
+            .init(name: "client_id", value: client),
+            .init(name: "response_type", value: "code"),
+            .init(name: "redirect_uri", value: redirect),
+            .init(name: "code_challenge_method", value: "S256"),
+            .init(name: "code_challenge", value: challenge),
+            .init(name: "scope", value: "user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative")
+        ]
+
+        guard let authURL = comps.url else { return }
+        let scheme = URL(string: redirect)!.scheme!
+
+        let session = ASWebAuthenticationSession(url: authURL, callbackURLScheme: scheme) { [weak self] url, error in
+            Task { @MainActor in
+                guard let self else { return }
+                if let error {
+                    self.message = error.localizedDescription
+                    return
+                }
+                guard let url,
+                      let code = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                        .queryItems?
+                        .first(where: { $0.name == "code" })?
+                        .value else {
+                    self.message = "Nepodařilo se získat autorizační kód."
+                    return
+                }
+                await self.exchangeCode(code)
+            }
+        }
+        session.presentationContextProvider = self
+        session.prefersEphemeralWebBrowserSession = false
+        authSession = session
+        session.start()
+    }
+
+    func logout() {
+        token = nil
+        refreshTok = nil
+        playback = nil
+        playlists = []
+        loggedIn = false
+    }
+
+    func refresh() async {
+        guard loggedIn else { return }
+        do {
+            let data = try await authedRequest(path: "v1/me/player", method: "GET")
+            if data.isEmpty {
+                playback = nil
+            } else {
+                playback = try JSONDecoder().decode(Playback.self, from: data)
+            }
+            message = ""
+        } catch {
+            if !loggedIn { return }
+            message = error.localizedDescription
+        }
+    }
+
+    func loadPlaylists() async {
+        guard loggedIn else { return }
+        do {
+            let data = try await authedRequest(path: "v1/me/playlists?limit=50", method: "GET")
+            let page = try JSONDecoder().decode(PlaylistPage.self, from: data)
+            playlists = page.items
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func send(_ action: String, _ method: String, context: String? = nil) async {
+        guard loggedIn else { return }
+        var body: Data?
+        if let context {
+            body = try? JSONSerialization.data(withJSONObject: ["context_uri": context])
+        }
+
+        do {
+            _ = try await authedRequest(path: "v1/me/player/\(action)", method: method, body: body)
+            message = ""
+            try? await Task.sleep(for: .milliseconds(300))
+            await refresh()
+        } catch let apiError as APIError where apiError.statusCode == 404 {
+            if let deviceID = await firstDeviceID() {
+                do {
+                    _ = try await authedRequest(
+                        path: "v1/me/player/\(action)?device_id=\(deviceID)",
+                        method: method,
+                        body: body
+                    )
+                    message = ""
+                    try? await Task.sleep(for: .milliseconds(300))
+                    await refresh()
+                    return
+                } catch {
+                    message = error.localizedDescription
+                }
+            } else {
+                message = "Otevři Spotify na některém zařízení."
+            }
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func firstDeviceID() async -> String? {
+        guard let data = try? await authedRequest(path: "v1/me/player/devices", method: "GET"),
+              let res = try? JSONDecoder().decode(DevicesResponse.self, from: data) else {
+            return nil
+        }
+        return res.devices.first(where: { $0.id != nil })?.id
+    }
+
+    private func exchangeCode(_ code: String) async {
+        var req = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.httpBody = formBody([
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect,
+            "client_id": client,
+            "code_verifier": verifier
+        ])
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                message = "Přihlášení selhalo."
+                return
+            }
+            try applyTokenResponse(data)
+            loggedIn = true
+            message = ""
+            await refresh()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func refreshTokenIfNeeded() async throws {
+        guard let refreshTok else {
+            logout()
+            throw APIError(statusCode: 401, message: "Chybí refresh token.")
+        }
+
+        var req = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.httpBody = formBody([
+            "grant_type": "refresh_token",
+            "refresh_token": refreshTok,
+            "client_id": client
+        ])
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            logout()
+            throw APIError(statusCode: 401, message: "Relace vypršela, přihlas se znovu.")
+        }
+        try applyTokenResponse(data)
+    }
+
+    private func applyTokenResponse(_ data: Data) throws {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let access = json["access_token"] as? String else {
+            throw APIError(statusCode: 500, message: "Neplatná odpověď token endpointu.")
+        }
+        token = access
+        if let newRefresh = json["refresh_token"] as? String, !newRefresh.isEmpty {
+            refreshTok = newRefresh
+        }
+    }
+
+    private func authedRequest(path: String, method: String, body: Data? = nil) async throws -> Data {
+        if token == nil {
+            try await refreshTokenIfNeeded()
+        }
+
+        let first = try await perform(path: path, method: method, body: body)
+        if first.status == 401 {
+            try await refreshTokenIfNeeded()
+            let second = try await perform(path: path, method: method, body: body)
+            guard (200..<300).contains(second.status) else {
+                throw APIError(statusCode: second.status, message: "Chyba Spotify API (\(second.status)).")
+            }
+            return second.data
+        }
+
+        guard (200..<300).contains(first.status) else {
+            throw APIError(statusCode: first.status, message: "Chyba Spotify API (\(first.status)).")
+        }
+        return first.data
+    }
+
+    private func perform(path: String, method: String, body: Data?) async throws -> (data: Data, status: Int) {
+        var req = URLRequest(url: URL(string: "https://api.spotify.com/\(path)")!)
+        req.httpMethod = method
+        if let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 500
+        return (data, status)
+    }
+
+    private func formBody(_ params: [String: String]) -> Data? {
+        var comps = URLComponents()
+        comps.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+        return comps.percentEncodedQuery?.data(using: .utf8)
+    }
+
+    private static func randomString(_ length: Int) -> String {
+        let chars = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        return String((0..<length).map { _ in chars.randomElement()! })
+    }
+
+    private static func codeChallenge(verifier: String) -> String {
+        let hash = SHA256.hash(data: Data(verifier.utf8))
+        return Data(hash)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private struct APIError: LocalizedError {
+        let statusCode: Int
+        let message: String
+        var errorDescription: String? { message }
+    }
+}

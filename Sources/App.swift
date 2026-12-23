@@ -50,6 +50,10 @@ private enum ActiveScreen {
     case detail(LibraryEntry)
 }
 
+private enum SpotifyGreen {
+    static let highlight = Color(red: 0.11, green: 0.73, blue: 0.33)
+}
+
 @main
 struct CruisifyApp: App {
     @StateObject private var spotify = Spotify()
@@ -189,7 +193,11 @@ private struct MainShellView: View {
                 case .player:
                     PlayerHomeView(
                         isLoading: isLoadingInitial,
-                        progressMs: currentInterpolatedProgressMs()
+                        progressMs: currentInterpolatedProgressMs(),
+                        onSeekCompleted: { targetMs in
+                            displayProgressMs = targetMs
+                            lastSyncDate = .now
+                        }
                     )
                 case .menu:
                     CombinedLibraryMenuView(
@@ -336,8 +344,13 @@ private struct PlayerHomeView: View {
     @EnvironmentObject private var spotify: Spotify
     let isLoading: Bool
     let progressMs: Double
+    let onSeekCompleted: (Double) -> Void
 
     @State private var optimisticPlaying: Bool?
+    @State private var isDraggingProgress = false
+    @State private var dragProgressMs: Double = 0
+    @State private var optimisticShuffle: Bool?
+    @State private var optimisticRepeatMode: String?
 
     private var effectivePlaying: Bool {
         optimisticPlaying ?? (spotify.playback?.is_playing == true)
@@ -347,9 +360,21 @@ private struct PlayerHomeView: View {
         Double(spotify.playback?.item?.duration_ms ?? 0)
     }
 
+    private var activeProgressMs: Double {
+        isDraggingProgress ? dragProgressMs : progressMs
+    }
+
     private var progressFraction: Double {
         guard durationMs > 0 else { return 0 }
-        return min(max(progressMs / durationMs, 0), 1)
+        return min(max(activeProgressMs / durationMs, 0), 1)
+    }
+
+    private var shuffleEnabled: Bool {
+        optimisticShuffle ?? (spotify.playback?.shuffle_state == true)
+    }
+
+    private var repeatMode: String {
+        optimisticRepeatMode ?? (spotify.playback?.repeat_state ?? "off")
     }
 
     var body: some View {
@@ -386,25 +411,60 @@ private struct PlayerHomeView: View {
 
                         VStack(spacing: 6) {
                             GeometryReader { proxy in
+                                let width = max(proxy.size.width, 1)
                                 ZStack(alignment: .leading) {
                                     Capsule()
                                         .fill(Color.white.opacity(0.22))
-                                        .frame(height: 4)
+                                        .frame(height: isDraggingProgress ? 6 : 4)
 
                                     Capsule()
                                         .fill(Color.white)
-                                        .frame(width: max(proxy.size.width * progressFraction, 0), height: 4)
+                                        .frame(width: max(width * progressFraction, 0), height: isDraggingProgress ? 6 : 4)
 
                                     Circle()
                                         .fill(Color.white)
-                                        .frame(width: 9, height: 9)
-                                        .offset(x: max(min(proxy.size.width * progressFraction - 4.5, proxy.size.width - 9), 0))
+                                        .frame(width: isDraggingProgress ? 14 : 10, height: isDraggingProgress ? 14 : 10)
+                                        .offset(
+                                            x: max(
+                                                min(
+                                                    width * progressFraction - (isDraggingProgress ? 7 : 5),
+                                                    width - (isDraggingProgress ? 14 : 10)
+                                                ),
+                                                0
+                                            )
+                                        )
                                 }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 0)
+                                        .onChanged { value in
+                                            guard durationMs > 0 else { return }
+                                            let fraction = min(max(value.location.x / width, 0), 1)
+                                            isDraggingProgress = true
+                                            dragProgressMs = fraction * durationMs
+                                        }
+                                        .onEnded { value in
+                                            guard durationMs > 0 else {
+                                                isDraggingProgress = false
+                                                return
+                                            }
+                                            let fraction = min(max(value.location.x / width, 0), 1)
+                                            let targetMs = (fraction * durationMs).rounded()
+                                            dragProgressMs = targetMs
+                                            isDraggingProgress = false
+                                            onSeekCompleted(targetMs)
+                                            Task {
+                                                await spotify.send("seek?position_ms=\(Int(targetMs))", "PUT")
+                                                await spotify.refresh()
+                                            }
+                                        }
+                                )
                             }
-                            .frame(height: 10)
+                            .frame(height: 22)
 
                             HStack {
-                                Text(formatTime(ms: Int(progressMs)))
+                                Text(formatTime(ms: Int(activeProgressMs)))
                                 Spacer()
                                 Text(formatTime(ms: Int(durationMs)))
                             }
@@ -412,16 +472,37 @@ private struct PlayerHomeView: View {
                             .foregroundStyle(.white.opacity(0.62))
                         }
 
-                        HStack(spacing: 18) {
+                        HStack(spacing: 14) {
+                            Button {
+                                let nextState = !shuffleEnabled
+                                optimisticShuffle = nextState
+                                Task {
+                                    await spotify.send("shuffle?state=\(nextState ? "true" : "false")", "PUT")
+                                    await spotify.refresh()
+                                    optimisticShuffle = nil
+                                }
+                            } label: {
+                                Image(systemName: "shuffle")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(shuffleEnabled ? SpotifyGreen.highlight : .white.opacity(0.75))
+                                    .frame(width: 48, height: 48)
+                                    .background(
+                                        Circle()
+                                            .fill(shuffleEnabled ? SpotifyGreen.highlight.opacity(0.18) : Color.white.opacity(0.12))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+
                             Button {
                                 Task {
                                     await spotify.send("previous", "POST")
+                                    await spotify.refresh()
                                 }
                             } label: {
                                 Image(systemName: "backward.fill")
                                     .font(.system(size: 20, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 60, height: 60)
+                                    .frame(width: 58, height: 58)
                                     .background(Circle().fill(Color.white.opacity(0.14)))
                             }
                             .buttonStyle(.plain)
@@ -445,13 +526,39 @@ private struct PlayerHomeView: View {
                             Button {
                                 Task {
                                     await spotify.send("next", "POST")
+                                    await spotify.refresh()
                                 }
                             } label: {
                                 Image(systemName: "forward.fill")
                                     .font(.system(size: 20, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 60, height: 60)
+                                    .frame(width: 58, height: 58)
                                     .background(Circle().fill(Color.white.opacity(0.14)))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                let nextMode: String
+                                switch repeatMode {
+                                case "off": nextMode = "context"
+                                case "context": nextMode = "track"
+                                default: nextMode = "off"
+                                }
+                                optimisticRepeatMode = nextMode
+                                Task {
+                                    await spotify.send("repeat?state=\(nextMode)", "PUT")
+                                    await spotify.refresh()
+                                    optimisticRepeatMode = nil
+                                }
+                            } label: {
+                                Image(systemName: repeatMode == "track" ? "repeat.1" : "repeat")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(repeatMode == "off" ? .white.opacity(0.75) : SpotifyGreen.highlight)
+                                    .frame(width: 48, height: 48)
+                                    .background(
+                                        Circle()
+                                            .fill(repeatMode == "off" ? Color.white.opacity(0.12) : SpotifyGreen.highlight.opacity(0.18))
+                                    )
                             }
                             .buttonStyle(.plain)
                         }
@@ -474,6 +581,12 @@ private struct PlayerHomeView: View {
         .onChange(of: spotify.playback?.is_playing) { _, _ in
             optimisticPlaying = nil
         }
+        .onChange(of: spotify.playback?.shuffle_state) { _, _ in
+            optimisticShuffle = nil
+        }
+        .onChange(of: spotify.playback?.repeat_state) { _, _ in
+            optimisticRepeatMode = nil
+        }
     }
 
     private func formatTime(ms: Int) -> String {
@@ -488,6 +601,10 @@ private struct CombinedLibraryMenuView: View {
     let onSelectEntry: (LibraryEntry) -> Void
 
     @State private var searchText = ""
+
+    private var activeContextURI: String? {
+        spotify.playback?.context?.uri
+    }
 
     private var combinedItems: [LibraryEntry] {
         let all = spotify.playlists.map(LibraryEntry.playlist) + spotify.albums.map(LibraryEntry.album)
@@ -529,6 +646,7 @@ private struct CombinedLibraryMenuView: View {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(combinedItems) { item in
+                        let isPlayingContext = activeContextURI == item.contextURI
                         Button {
                             onSelectEntry(item)
                         } label: {
@@ -543,16 +661,22 @@ private struct CombinedLibraryMenuView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
                                         .font(.body.weight(.semibold))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(isPlayingContext ? SpotifyGreen.highlight : .white)
                                         .lineLimit(1)
 
                                     Text(item.subtitle)
                                         .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.62))
+                                        .foregroundStyle(isPlayingContext ? SpotifyGreen.highlight.opacity(0.85) : .white.opacity(0.62))
                                         .lineLimit(1)
                                 }
 
                                 Spacer()
+
+                                if isPlayingContext {
+                                    Image(systemName: "speaker.wave.2.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(SpotifyGreen.highlight)
+                                }
 
                                 Image(systemName: "chevron.right")
                                     .font(.caption.weight(.semibold))
@@ -592,6 +716,14 @@ private struct EntryDetailView: View {
 
     @State private var tracks: [TrackItem] = []
     @State private var loading = true
+
+    private func isCurrentTrack(_ track: TrackItem) -> Bool {
+        guard let currentItem = spotify.playback?.item else { return false }
+        if let currentURI = currentItem.uri, !currentURI.isEmpty {
+            return currentURI == track.uri
+        }
+        return currentItem.name == track.name
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -653,6 +785,7 @@ private struct EntryDetailView: View {
                 ScrollView {
                     LazyVStack(spacing: 6) {
                         ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                            let playingThisTrack = isCurrentTrack(track)
                             Button {
                                 Task {
                                     await spotify.playContext(
@@ -665,19 +798,19 @@ private struct EntryDetailView: View {
                                 HStack(spacing: 12) {
                                     Text("\(index + 1)")
                                         .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.48))
+                                        .foregroundStyle(playingThisTrack ? SpotifyGreen.highlight : .white.opacity(0.48))
                                         .frame(width: 24, alignment: .leading)
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(track.name)
                                             .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(playingThisTrack ? SpotifyGreen.highlight : .white)
                                             .lineLimit(1)
 
                                         if !track.artistSummary.isEmpty {
                                             Text(track.artistSummary)
                                                 .font(.caption2)
-                                                .foregroundStyle(.white.opacity(0.60))
+                                                .foregroundStyle(playingThisTrack ? SpotifyGreen.highlight.opacity(0.85) : .white.opacity(0.60))
                                                 .lineLimit(1)
                                         }
                                     }
@@ -687,7 +820,7 @@ private struct EntryDetailView: View {
                                     if let ms = track.duration_ms {
                                         Text(formatDuration(ms: ms))
                                             .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.white.opacity(0.55))
+                                            .foregroundStyle(playingThisTrack ? SpotifyGreen.highlight : .white.opacity(0.55))
                                     }
                                 }
                                 .padding(.horizontal, 14)

@@ -85,14 +85,29 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
 
     private let manager = CLLocationManager()
 
+    private var hasLocationBackgroundMode: Bool {
+        guard let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] else {
+            return false
+        }
+        return modes.contains("location")
+    }
+
     override init() {
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         manager.distanceFilter = 5
-        if Bundle.main.object(forInfoDictionaryKey: "NSLocationAlwaysAndWhenInUseUsageDescription") != nil {
+        applyBackgroundConfigurationIfAuthorized()
+    }
+
+    private func applyBackgroundConfigurationIfAuthorized() {
+        guard hasLocationBackgroundMode else { return }
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
             manager.allowsBackgroundLocationUpdates = true
             manager.pausesLocationUpdatesAutomatically = false
+        default:
+            manager.allowsBackgroundLocationUpdates = false
         }
     }
 
@@ -101,14 +116,8 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
         case .notDetermined:
             statusMessage = "Potvrď přístup k poloze…"
             manager.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse:
-            statusMessage = "Hledám polohu…"
-            manager.startUpdatingLocation()
-            manager.requestLocation()
-            if Bundle.main.object(forInfoDictionaryKey: "NSLocationAlwaysAndWhenInUseUsageDescription") != nil {
-                manager.requestAlwaysAuthorization()
-            }
-        case .authorizedAlways:
+        case .authorizedWhenInUse, .authorizedAlways:
+            applyBackgroundConfigurationIfAuthorized()
             statusMessage = "Hledám polohu…"
             manager.startUpdatingLocation()
             manager.requestLocation()
@@ -119,29 +128,37 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
         }
     }
 
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        switch manager.authorizationStatus {
-        case .authorizedWhenInUse, .authorizedAlways:
-            statusMessage = "Hledám polohu…"
-            manager.startUpdatingLocation()
-            manager.requestLocation()
-        case .denied, .restricted:
-            statusMessage = "Poloha je vypnutá v Nastavení"
-        default:
-            break
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        Task { @MainActor in
+            switch status {
+            case .authorizedWhenInUse, .authorizedAlways:
+                self.applyBackgroundConfigurationIfAuthorized()
+                self.statusMessage = "Hledám polohu…"
+                self.manager.startUpdatingLocation()
+                self.manager.requestLocation()
+            case .denied, .restricted:
+                self.statusMessage = "Poloha je vypnutá v Nastavení"
+            default:
+                break
+            }
         }
     }
 
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        if let latest = locations.last {
-            userCoordinate = latest.coordinate
-            statusMessage = nil
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let latest = locations.last else { return }
+        let coord = latest.coordinate
+        Task { @MainActor in
+            self.userCoordinate = coord
+            self.statusMessage = nil
         }
     }
 
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        if userCoordinate == nil {
-            statusMessage = "GPS signál se zatím nenačetl"
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        Task { @MainActor in
+            if self.userCoordinate == nil {
+                self.statusMessage = "GPS signál se zatím nenačetl"
+            }
         }
     }
 }
@@ -199,10 +216,7 @@ private struct LoginView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 .foregroundStyle(.white)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.white.opacity(0.08))
-                )
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.08)))
                 .frame(maxWidth: 400)
 
             Button {
@@ -253,10 +267,7 @@ private struct AppleBackdropView: View {
                 }
 
                 LinearGradient(
-                    colors: [
-                        Color.black.opacity(0.35),
-                        Color.black.opacity(0.72)
-                    ],
+                    colors: [Color.black.opacity(0.35), Color.black.opacity(0.72)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -309,10 +320,7 @@ private struct MainShellView: View {
                         onSelectEntry: { entry in screen = .detail(entry) }
                     )
                 case .detail(let entry):
-                    EntryDetailView(
-                        entry: entry,
-                        onBack: { screen = .menu }
-                    )
+                    EntryDetailView(entry: entry, onBack: { screen = .menu })
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -350,9 +358,11 @@ private struct MainShellView: View {
                     Button {
                         splitEnabled.toggle()
                     } label: {
-                        Image(systemName: splitEnabled ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                        let iconName = splitEnabled ? "rectangle.split.2x1.fill" : "rectangle.split.2x1"
+                        let tintColor: Color = splitEnabled ? SpotifyGreen.highlight : .white
+                        Image(systemName: iconName)
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(splitEnabled ? SpotifyGreen.highlight : .white)
+                            .foregroundStyle(tintColor)
                             .frame(width: 40, height: 40)
                             .background(Circle().fill(Color.black.opacity(0.5)))
                             .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
@@ -386,15 +396,9 @@ private struct MainShellView: View {
             await spotify.loadLibrary()
             isLoadingInitial = false
         }
-        .onChange(of: spotify.playback?.progress_ms) { _, _ in
-            syncProgressFromPlayback()
-        }
-        .onChange(of: spotify.playback?.is_playing) { _, _ in
-            syncProgressFromPlayback()
-        }
-        .onChange(of: spotify.playback?.item?.name) { _, _ in
-            syncProgressFromPlayback()
-        }
+        .onChange(of: spotify.playback?.progress_ms) { _, _ in syncProgressFromPlayback() }
+        .onChange(of: spotify.playback?.is_playing) { _, _ in syncProgressFromPlayback() }
+        .onChange(of: spotify.playback?.item?.name) { _, _ in syncProgressFromPlayback() }
         .task(id: spotify.playback?.is_playing == true) {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
@@ -460,8 +464,7 @@ private struct TopBarView: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                Color.clear
-                    .frame(width: 44, height: 34)
+                Color.clear.frame(width: 44, height: 34)
             }
 
             Spacer(minLength: 8)
@@ -485,8 +488,7 @@ private struct TopBarView: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                Color.clear
-                    .frame(width: 38, height: 38)
+                Color.clear.frame(width: 38, height: 38)
             }
         }
         .padding(.horizontal, 20)
@@ -547,10 +549,7 @@ private struct CarNavigationMapPane: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
                         Button {
-                            routePolyline = nil
-                            routeDestinationCoordinate = nil
-                            routeSummary = nil
-                            routeStatus = nil
+                            clearRoute()
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.caption)
@@ -591,10 +590,7 @@ private struct CarNavigationMapPane: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.black.opacity(0.75))
-                )
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.75)))
 
                 if let info = routeStatus ?? locationStatusMessage {
                     Button {
@@ -625,14 +621,24 @@ private struct CarNavigationMapPane: View {
         }
     }
 
+    private func clearRoute() {
+        routePolyline = nil
+        routeDestinationCoordinate = nil
+        routeSummary = nil
+        routeStatus = nil
+    }
+
     private func calculateAndShowRoute() {
         let trimmed = destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            clearRoute()
             routeStatus = "Zadej cíl cesty"
             return
         }
 
         onRequestLocation()
+        routePolyline = nil
+        routeSummary = nil
         routeStatus = "Hledám trasu…"
 
         let searchRequest = MKLocalSearch.Request()
@@ -646,6 +652,7 @@ private struct CarNavigationMapPane: View {
 
         MKLocalSearch(request: searchRequest).start { response, _ in
             guard let destinationItem = response?.mapItems.first else {
+                routeDestinationCoordinate = nil
                 routeStatus = "Cíl nenalezen"
                 return
             }
@@ -701,8 +708,7 @@ private struct PlayerWorkspaceView: View {
         Group {
             if isLoading && spotify.playback?.item == nil {
                 VStack(spacing: 10) {
-                    ProgressView()
-                        .tint(.white)
+                    ProgressView().tint(.white)
                     Text("Načítám přehrávání…")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.65))
@@ -858,18 +864,13 @@ private struct PlayerControlsPane: View {
                             optimisticShuffle = nextState
                             Task {
                                 await spotify.send("shuffle?state=\(nextState ? "true" : "false")", "PUT")
-                                await spotify.refresh()
-                                optimisticShuffle = nil
                             }
                         } label: {
                             Image(systemName: "shuffle")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(shuffleEnabled ? SpotifyGreen.highlight : .white.opacity(0.75))
                                 .frame(width: modeBtnSize, height: modeBtnSize)
-                                .background(
-                                    Circle()
-                                        .fill(shuffleEnabled ? SpotifyGreen.highlight.opacity(0.18) : Color.white.opacity(0.12))
-                                )
+                                .background(Circle().fill(shuffleEnabled ? SpotifyGreen.highlight.opacity(0.18) : Color.white.opacity(0.12)))
                         }
                         .buttonStyle(.plain)
 
@@ -883,18 +884,13 @@ private struct PlayerControlsPane: View {
                             optimisticRepeatMode = nextMode
                             Task {
                                 await spotify.send("repeat?state=\(nextMode)", "PUT")
-                                await spotify.refresh()
-                                optimisticRepeatMode = nil
                             }
                         } label: {
                             Image(systemName: repeatMode == "track" ? "repeat.1" : "repeat")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(repeatMode == "off" ? .white.opacity(0.75) : SpotifyGreen.highlight)
                                 .frame(width: modeBtnSize, height: modeBtnSize)
-                                .background(
-                                    Circle()
-                                        .fill(repeatMode == "off" ? Color.white.opacity(0.12) : SpotifyGreen.highlight.opacity(0.18))
-                                )
+                                .background(Circle().fill(repeatMode == "off" ? Color.white.opacity(0.12) : SpotifyGreen.highlight.opacity(0.18)))
                         }
                         .buttonStyle(.plain)
                     }
@@ -947,7 +943,6 @@ private struct PlayerControlsPane: View {
                                     onSeekCompleted(targetMs)
                                     Task {
                                         await spotify.send("seek?position_ms=\(Int(targetMs))", "PUT")
-                                        await spotify.refresh()
                                     }
                                 }
                         )
@@ -965,10 +960,7 @@ private struct PlayerControlsPane: View {
 
                 HStack(spacing: compact ? 14 : 22) {
                     Button {
-                        Task {
-                            await spotify.send("previous", "POST")
-                            await spotify.refresh()
-                        }
+                        Task { await spotify.send("previous", "POST") }
                     } label: {
                         Image(systemName: "backward.fill")
                             .font(.system(size: compact ? 18 : 22, weight: .semibold))
@@ -981,10 +973,7 @@ private struct PlayerControlsPane: View {
                     Button {
                         let targetPlaying = !effectivePlaying
                         optimisticPlaying = targetPlaying
-                        Task {
-                            await spotify.send(targetPlaying ? "play" : "pause", "PUT")
-                            optimisticPlaying = nil
-                        }
+                        Task { await spotify.send(targetPlaying ? "play" : "pause", "PUT") }
                     } label: {
                         Image(systemName: effectivePlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: compact ? 22 : 27, weight: .bold))
@@ -995,10 +984,7 @@ private struct PlayerControlsPane: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        Task {
-                            await spotify.send("next", "POST")
-                            await spotify.refresh()
-                        }
+                        Task { await spotify.send("next", "POST") }
                     } label: {
                         Image(systemName: "forward.fill")
                             .font(.system(size: compact ? 18 : 22, weight: .semibold))
@@ -1011,14 +997,14 @@ private struct PlayerControlsPane: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onChange(of: spotify.playback?.is_playing) { _, _ in
-            optimisticPlaying = nil
+        .onChange(of: spotify.playback?.is_playing) { _, newValue in
+            if newValue == optimisticPlaying { optimisticPlaying = nil }
         }
-        .onChange(of: spotify.playback?.shuffle_state) { _, _ in
-            optimisticShuffle = nil
+        .onChange(of: spotify.playback?.shuffle_state) { _, newValue in
+            if newValue == optimisticShuffle { optimisticShuffle = nil }
         }
-        .onChange(of: spotify.playback?.repeat_state) { _, _ in
-            optimisticRepeatMode = nil
+        .onChange(of: spotify.playback?.repeat_state) { _, newValue in
+            if newValue == optimisticRepeatMode { optimisticRepeatMode = nil }
         }
     }
 
@@ -1037,10 +1023,6 @@ private struct CombinedLibraryMenuView: View {
 
     private var activeItemCoverURL: URL? {
         spotify.playback?.item?.album?.images?.first?.url
-    }
-
-    private var activeItemName: String? {
-        spotify.playback?.item?.name
     }
 
     private var combinedItems: [LibraryEntry] {
@@ -1075,17 +1057,12 @@ private struct CombinedLibraryMenuView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(0.10))
-            )
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.10)))
 
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(combinedItems) { item in
-                        let isPlayingContext =
-                            (activeItemCoverURL != nil && activeItemCoverURL == item.coverURL) ||
-                            (activeItemName != nil && activeItemName == item.title)
+                        let isPlayingContext = activeItemCoverURL != nil && activeItemCoverURL == item.coverURL
                         Button {
                             onSelectEntry(item)
                         } label: {
@@ -1123,10 +1100,7 @@ private struct CombinedLibraryMenuView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
-                            .background(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .fill(Color.white.opacity(0.08))
-                            )
+                            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.08)))
                         }
                         .buttonStyle(.plain)
                     }
@@ -1140,9 +1114,7 @@ private struct CombinedLibraryMenuView: View {
                 showBack: true,
                 onBack: onBack,
                 trailingSystemImage: "arrow.clockwise",
-                onTrailing: {
-                    Task { await spotify.loadLibrary() }
-                }
+                onTrailing: { Task { await spotify.loadLibrary() } }
             )
         }
     }
@@ -1213,15 +1185,11 @@ private struct EntryDetailView: View {
                 .buttonStyle(.plain)
             }
             .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color.white.opacity(0.10))
-            )
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.white.opacity(0.10)))
 
             if loading {
                 Spacer()
-                ProgressView()
-                    .tint(.white)
+                ProgressView().tint(.white)
                 Text("Načítám skladby…")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.60))
@@ -1239,11 +1207,7 @@ private struct EntryDetailView: View {
                             let playingThisTrack = isCurrentTrack(track)
                             Button {
                                 Task {
-                                    await spotify.playContext(
-                                        contextURI: entry.contextURI,
-                                        trackIndex: index,
-                                        shuffle: false
-                                    )
+                                    await spotify.playContext(contextURI: entry.contextURI, trackIndex: index, shuffle: false)
                                 }
                             } label: {
                                 HStack(spacing: 12) {
@@ -1276,10 +1240,7 @@ private struct EntryDetailView: View {
                                 }
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(Color.white.opacity(0.07))
-                                )
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.07)))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1333,8 +1294,7 @@ private struct SquircleCoverView: View {
             default:
                 ZStack {
                     Color.white.opacity(0.08)
-                    ProgressView()
-                        .tint(.white.opacity(0.75))
+                    ProgressView().tint(.white.opacity(0.75))
                 }
             }
         }

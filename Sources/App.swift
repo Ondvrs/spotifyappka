@@ -92,15 +92,17 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
         manager.distanceFilter = 5
     }
 
-    func start() {
+    func requestOrRefreshLocation() {
         switch manager.authorizationStatus {
         case .notDetermined:
+            statusMessage = "Potvrď přístup k poloze…"
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
+            statusMessage = "Hledám polohu…"
             manager.startUpdatingLocation()
             manager.requestLocation()
         case .denied, .restricted:
-            statusMessage = "Poloha je v nastavení vypnutá"
+            statusMessage = "Poloha je vypnutá v Nastavení"
         @unknown default:
             break
         }
@@ -109,11 +111,11 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
-            statusMessage = nil
+            statusMessage = "Hledám polohu…"
             manager.startUpdatingLocation()
             manager.requestLocation()
         case .denied, .restricted:
-            statusMessage = "Poloha je v nastavení vypnutá"
+            statusMessage = "Poloha je vypnutá v Nastavení"
         default:
             break
         }
@@ -128,7 +130,7 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         if userCoordinate == nil {
-            statusMessage = "Čekám na signál polohy…"
+            statusMessage = "GPS signál se zatím nenačetl"
         }
     }
 }
@@ -284,7 +286,7 @@ private struct MainShellView: View {
                         splitRatio: splitRatio,
                         userCoordinate: locationTracker.userCoordinate,
                         locationStatusMessage: locationTracker.statusMessage,
-                        onRequestLocation: { locationTracker.start() },
+                        onRequestLocation: { locationTracker.requestOrRefreshLocation() },
                         onSeekCompleted: { targetMs in
                             displayProgressMs = targetMs
                             lastSyncDate = .now
@@ -312,10 +314,10 @@ private struct MainShellView: View {
                             mapOnLeft.toggle()
                         } label: {
                             Image(systemName: "arrow.left.arrow.right")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(Color.black.opacity(0.45)))
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(Color.black.opacity(0.5)))
                                 .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
@@ -326,9 +328,9 @@ private struct MainShellView: View {
                             Text(displayedRatioLabel)
                                 .font(.caption.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .frame(height: 36)
-                                .background(Capsule().fill(Color.black.opacity(0.45)))
+                                .padding(.horizontal, 12)
+                                .frame(height: 40)
+                                .background(Capsule().fill(Color.black.opacity(0.5)))
                                 .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
@@ -338,10 +340,10 @@ private struct MainShellView: View {
                         splitEnabled.toggle()
                     } label: {
                         Image(systemName: splitEnabled ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(splitEnabled ? SpotifyGreen.highlight : .white)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color.black.opacity(0.45)))
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.black.opacity(0.5)))
                             .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
@@ -350,10 +352,10 @@ private struct MainShellView: View {
                         screen = .menu
                     } label: {
                         Image(systemName: "list.bullet")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .background(Circle().fill(Color.black.opacity(0.45)))
+                            .frame(width: 42, height: 42)
+                            .background(Circle().fill(Color.black.opacity(0.5)))
                             .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
@@ -364,7 +366,7 @@ private struct MainShellView: View {
             }
         }
         .onAppear {
-            locationTracker.start()
+            locationTracker.requestOrRefreshLocation()
         }
         .task {
             isLoadingInitial = true
@@ -509,15 +511,29 @@ private struct CarNavigationMapPane: View {
             }
             .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .including([.gasStation, .parking, .restaurant])))
             .mapControls {
-                MapUserLocationButton()
                 MapCompass()
+            }
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    onRequestLocation()
+                    cameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
+                } label: {
+                    Image(systemName: "location.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 42, height: 42)
+                        .background(Circle().fill(Color.black.opacity(0.65)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(10)
             }
 
             VStack(spacing: 6) {
                 if let summary = routeSummary {
                     HStack(spacing: 8) {
                         Text(summary)
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
                         Button {
                             routePolyline = nil
@@ -531,20 +547,20 @@ private struct CarNavigationMapPane: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.black.opacity(0.72)))
+                    .background(Capsule().fill(Color.black.opacity(0.75)))
                 }
 
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.75))
 
                     TextField("Kam navigovat…", text: $destinationQuery)
                         .textInputAutocapitalization(.words)
                         .autocorrectionDisabled()
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.white)
                         .onSubmit {
                             calculateAndShowRoute()
@@ -553,24 +569,20 @@ private struct CarNavigationMapPane: View {
                     Button {
                         calculateAndShowRoute()
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
-                                .font(.caption2.weight(.bold))
-                            Text("Trasa")
-                                .font(.caption2.weight(.bold))
-                        }
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.white))
+                        Text("Trasa")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.white))
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.black.opacity(0.72))
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.black.opacity(0.75))
                 )
 
                 if let info = routeStatus ?? locationStatusMessage {
@@ -583,7 +595,7 @@ private struct CarNavigationMapPane: View {
                             .foregroundStyle(.white.opacity(0.9))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.black.opacity(0.65)))
+                            .background(Capsule().fill(Color.black.opacity(0.68)))
                     }
                     .buttonStyle(.plain)
                 }
@@ -686,7 +698,7 @@ private struct PlayerWorkspaceView: View {
                 }
             } else if splitEnabled {
                 GeometryReader { proxy in
-                    let spacing: CGFloat = 12
+                    let spacing: CGFloat = 14
                     let usableWidth = max(proxy.size.width - 36 - spacing, 200)
                     let firstWidth = usableWidth * splitRatio.firstFraction
                     let secondWidth = max(usableWidth - firstWidth, 120)
@@ -729,7 +741,7 @@ private struct PlayerWorkspaceView: View {
                         }
                     }
                     .padding(.horizontal, 18)
-                    .padding(.top, 54)
+                    .padding(.top, 56)
                     .padding(.bottom, 12)
                 }
             } else {
@@ -797,17 +809,15 @@ private struct PlayerControlsPane: View {
     }
 
     var body: some View {
-        let veryNarrow = compact && availableWidth < 330
-        let coverSize: CGFloat = compact ? (veryNarrow ? 54 : 78) : 184
-        let coverRadius: CGFloat = compact ? 14 : 32
-        let titleSize: CGFloat = compact ? (veryNarrow ? 15 : 18) : 28
-        let artistSize: CGFloat = compact ? 12 : 17
-        let transportSpacing: CGFloat = compact ? (veryNarrow ? 4 : 8) : 14
-        let sideBtnSize: CGFloat = compact ? (veryNarrow ? 30 : 36) : 48
-        let navBtnSize: CGFloat = compact ? (veryNarrow ? 34 : 42) : 58
-        let playBtnSize: CGFloat = compact ? (veryNarrow ? 40 : 50) : 72
+        let coverSize: CGFloat = compact ? min(max(availableWidth * 0.24, 68), 92) : 184
+        let coverRadius: CGFloat = compact ? 18 : 32
+        let titleSize: CGFloat = compact ? 19 : 28
+        let artistSize: CGFloat = compact ? 13 : 17
+        let navBtnSize: CGFloat = compact ? 52 : 64
+        let playBtnSize: CGFloat = compact ? 64 : 78
+        let modeBtnSize: CGFloat = compact ? 42 : 48
 
-        HStack(alignment: .center, spacing: compact ? (veryNarrow ? 8 : 12) : 28) {
+        HStack(alignment: .center, spacing: compact ? 12 : 28) {
             SquircleCoverView(
                 url: spotify.playback?.item?.album?.images?.first?.url,
                 size: coverSize,
@@ -815,17 +825,68 @@ private struct PlayerControlsPane: View {
                 fallbackSymbol: "music.note"
             )
 
-            VStack(alignment: .leading, spacing: compact ? 6 : 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(spotify.playback?.item?.name ?? "Nic nehraje")
-                        .font(.system(size: titleSize, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: compact ? 8 : 14) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(spotify.playback?.item?.name ?? "Nic nehraje")
+                            .font(.system(size: titleSize, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
 
-                    Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
-                        .font(.system(size: artistSize, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.65))
-                        .lineLimit(1)
+                        Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
+                            .font(.system(size: artistSize, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 6) {
+                        Button {
+                            let nextState = !shuffleEnabled
+                            optimisticShuffle = nextState
+                            Task {
+                                await spotify.send("shuffle?state=\(nextState ? "true" : "false")", "PUT")
+                                await spotify.refresh()
+                                optimisticShuffle = nil
+                            }
+                        } label: {
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(shuffleEnabled ? SpotifyGreen.highlight : .white.opacity(0.75))
+                                .frame(width: modeBtnSize, height: modeBtnSize)
+                                .background(
+                                    Circle()
+                                        .fill(shuffleEnabled ? SpotifyGreen.highlight.opacity(0.18) : Color.white.opacity(0.12))
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let nextMode: String
+                            switch repeatMode {
+                            case "off": nextMode = "context"
+                            case "context": nextMode = "track"
+                            default: nextMode = "off"
+                            }
+                            optimisticRepeatMode = nextMode
+                            Task {
+                                await spotify.send("repeat?state=\(nextMode)", "PUT")
+                                await spotify.refresh()
+                                optimisticRepeatMode = nil
+                            }
+                        } label: {
+                            Image(systemName: repeatMode == "track" ? "repeat.1" : "repeat")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(repeatMode == "off" ? .white.opacity(0.75) : SpotifyGreen.highlight)
+                                .frame(width: modeBtnSize, height: modeBtnSize)
+                                .background(
+                                    Circle()
+                                        .fill(repeatMode == "off" ? Color.white.opacity(0.12) : SpotifyGreen.highlight.opacity(0.18))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
 
                 VStack(spacing: 4) {
@@ -880,40 +941,18 @@ private struct PlayerControlsPane: View {
                                 }
                         )
                     }
-                    .frame(height: 20)
+                    .frame(height: 22)
 
-                    if !veryNarrow {
-                        HStack {
-                            Text(formatTime(ms: Int(activeProgressMs)))
-                            Spacer()
-                            Text(formatTime(ms: Int(durationMs)))
-                        }
-                        .font(.system(size: compact ? 11 : 14, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.62))
+                    HStack {
+                        Text(formatTime(ms: Int(activeProgressMs)))
+                        Spacer()
+                        Text(formatTime(ms: Int(durationMs)))
                     }
+                    .font(.system(size: compact ? 11 : 14, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.62))
                 }
 
-                HStack(spacing: transportSpacing) {
-                    Button {
-                        let nextState = !shuffleEnabled
-                        optimisticShuffle = nextState
-                        Task {
-                            await spotify.send("shuffle?state=\(nextState ? "true" : "false")", "PUT")
-                            await spotify.refresh()
-                            optimisticShuffle = nil
-                        }
-                    } label: {
-                        Image(systemName: "shuffle")
-                            .font(.system(size: compact ? 13 : 17, weight: .semibold))
-                            .foregroundStyle(shuffleEnabled ? SpotifyGreen.highlight : .white.opacity(0.75))
-                            .frame(width: sideBtnSize, height: sideBtnSize)
-                            .background(
-                                Circle()
-                                    .fill(shuffleEnabled ? SpotifyGreen.highlight.opacity(0.18) : Color.white.opacity(0.12))
-                            )
-                    }
-                    .buttonStyle(.plain)
-
+                HStack(spacing: compact ? 14 : 22) {
                     Button {
                         Task {
                             await spotify.send("previous", "POST")
@@ -921,7 +960,7 @@ private struct PlayerControlsPane: View {
                         }
                     } label: {
                         Image(systemName: "backward.fill")
-                            .font(.system(size: compact ? 14 : 20, weight: .semibold))
+                            .font(.system(size: compact ? 18 : 22, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: navBtnSize, height: navBtnSize)
                             .background(Circle().fill(Color.white.opacity(0.14)))
@@ -937,7 +976,7 @@ private struct PlayerControlsPane: View {
                         }
                     } label: {
                         Image(systemName: effectivePlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: compact ? 16 : 25, weight: .bold))
+                            .font(.system(size: compact ? 22 : 27, weight: .bold))
                             .foregroundStyle(.black)
                             .frame(width: playBtnSize, height: playBtnSize)
                             .background(Circle().fill(Color.white))
@@ -951,35 +990,10 @@ private struct PlayerControlsPane: View {
                         }
                     } label: {
                         Image(systemName: "forward.fill")
-                            .font(.system(size: compact ? 14 : 20, weight: .semibold))
+                            .font(.system(size: compact ? 18 : 22, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: navBtnSize, height: navBtnSize)
                             .background(Circle().fill(Color.white.opacity(0.14)))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        let nextMode: String
-                        switch repeatMode {
-                        case "off": nextMode = "context"
-                        case "context": nextMode = "track"
-                        default: nextMode = "off"
-                        }
-                        optimisticRepeatMode = nextMode
-                        Task {
-                            await spotify.send("repeat?state=\(nextMode)", "PUT")
-                            await spotify.refresh()
-                            optimisticRepeatMode = nil
-                        }
-                    } label: {
-                        Image(systemName: repeatMode == "track" ? "repeat.1" : "repeat")
-                            .font(.system(size: compact ? 13 : 17, weight: .semibold))
-                            .foregroundStyle(repeatMode == "off" ? .white.opacity(0.75) : SpotifyGreen.highlight)
-                            .frame(width: sideBtnSize, height: sideBtnSize)
-                            .background(
-                                Circle()
-                                    .fill(repeatMode == "off" ? Color.white.opacity(0.12) : SpotifyGreen.highlight.opacity(0.18))
-                            )
                     }
                     .buttonStyle(.plain)
                 }

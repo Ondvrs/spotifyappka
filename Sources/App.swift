@@ -81,6 +81,7 @@ private enum SpotifyGreen {
 @MainActor
 private final class CarLocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var userCoordinate: CLLocationCoordinate2D?
+    @Published var statusMessage: String?
 
     private let manager = CLLocationManager()
 
@@ -88,7 +89,7 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        manager.distanceFilter = 10
+        manager.distanceFilter = 5
     }
 
     func start() {
@@ -97,21 +98,34 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
             manager.startUpdatingLocation()
-        default:
+        case .denied, .restricted:
+            statusMessage = "Poloha je v nastavení vypnutá"
+        @unknown default:
             break
         }
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            statusMessage = nil
             manager.startUpdatingLocation()
+        case .denied, .restricted:
+            statusMessage = "Poloha je v nastavení vypnutá"
+        default:
+            break
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         if let latest = locations.last {
             userCoordinate = latest.coordinate
+            statusMessage = nil
         }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        statusMessage = "Poloha nedostupná"
     }
 }
 
@@ -265,6 +279,7 @@ private struct MainShellView: View {
                         mapOnLeft: mapOnLeft,
                         splitRatio: splitRatio,
                         userCoordinate: locationTracker.userCoordinate,
+                        locationStatusMessage: locationTracker.statusMessage,
                         onSeekCompleted: { targetMs in
                             displayProgressMs = targetMs
                             lastSyncDate = .now
@@ -292,10 +307,11 @@ private struct MainShellView: View {
                             mapOnLeft.toggle()
                         } label: {
                             Image(systemName: "arrow.left.arrow.right")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 38, height: 38)
-                                .background(Circle().fill(Color.white.opacity(0.16)))
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(Color.black.opacity(0.45)))
+                                .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
 
@@ -306,8 +322,9 @@ private struct MainShellView: View {
                                 .font(.caption.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 10)
-                                .frame(height: 38)
-                                .background(Capsule().fill(Color.white.opacity(0.16)))
+                                .frame(height: 36)
+                                .background(Capsule().fill(Color.black.opacity(0.45)))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                     }
@@ -316,10 +333,11 @@ private struct MainShellView: View {
                         splitEnabled.toggle()
                     } label: {
                         Image(systemName: splitEnabled ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(splitEnabled ? SpotifyGreen.highlight : .white)
-                            .frame(width: 38, height: 38)
-                            .background(Circle().fill(Color.white.opacity(0.16)))
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Color.black.opacity(0.45)))
+                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
 
@@ -327,10 +345,11 @@ private struct MainShellView: View {
                         screen = .menu
                     } label: {
                         Image(systemName: "list.bullet")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 42, height: 42)
-                            .background(Circle().fill(Color.white.opacity(0.18)))
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill(Color.black.opacity(0.45)))
+                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
@@ -460,44 +479,136 @@ private struct TopBarView: View {
 
 private struct CarNavigationMapPane: View {
     let userCoordinate: CLLocationCoordinate2D?
+    let locationStatusMessage: String?
 
     @State private var cameraPosition: MapCameraPosition = .region(
         MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: 50.659, longitude: 13.829),
-            span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03)
+            span: MKCoordinateSpan(latitudeDelta: 0.025, longitudeDelta: 0.025)
         )
     )
+    @State private var hasCenteredOnUser = false
+    @State private var destinationQuery = ""
+    @State private var routeStatus: String?
+    @State private var routeDestinationCoordinate: CLLocationCoordinate2D?
 
     var body: some View {
-        Map(position: $cameraPosition) {
-            UserAnnotation()
-        }
-        .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .including([.gasStation, .parking, .restaurant])))
-        .mapControls {
-            MapUserLocationButton()
-            MapCompass()
+        ZStack(alignment: .bottom) {
+            Map(position: $cameraPosition) {
+                UserAnnotation()
+                if let dest = routeDestinationCoordinate {
+                    Marker(destinationQuery.isEmpty ? "Cíl" : destinationQuery, coordinate: dest)
+                        .tint(.blue)
+                }
+            }
+            .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .including([.gasStation, .parking, .restaurant])))
+            .mapControls {
+                MapUserLocationButton()
+                MapCompass()
+            }
+
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+
+                    TextField("Kam navigovat v Apple Maps…", text: $destinationQuery)
+                        .textInputAutocapitalization(.words)
+                        .autocorrectionDisabled()
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                        .onSubmit {
+                            launchAppleMapsRoute()
+                        }
+
+                    Button {
+                        launchAppleMapsRoute()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
+                                .font(.caption2.weight(.bold))
+                            Text("Navigovat")
+                                .font(.caption2.weight(.bold))
+                        }
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.white))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.black.opacity(0.68))
+                )
+
+                if let info = routeStatus ?? locationStatusMessage {
+                    Text(info)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.black.opacity(0.60)))
+                }
+            }
+            .padding(10)
         }
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .stroke(Color.white.opacity(0.12), lineWidth: 1)
         }
+        .clipped()
         .onChange(of: userCoordinate?.latitude) { _, _ in
-            centerOnUserIfAvailable()
+            centerOnUserOnce()
         }
         .onChange(of: userCoordinate?.longitude) { _, _ in
-            centerOnUserIfAvailable()
+            centerOnUserOnce()
         }
     }
 
-    private func centerOnUserIfAvailable() {
-        guard let coord = userCoordinate else { return }
+    private func centerOnUserOnce() {
+        guard !hasCenteredOnUser, let coord = userCoordinate else { return }
+        hasCenteredOnUser = true
         cameraPosition = .region(
             MKCoordinateRegion(
                 center: coord,
-                span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
+                span: MKCoordinateSpan(latitudeDelta: 0.015, longitudeDelta: 0.015)
             )
         )
+    }
+
+    private func launchAppleMapsRoute() {
+        let trimmed = destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            routeStatus = "Zadej cíl cesty"
+            return
+        }
+
+        routeStatus = "Hledám trasu…"
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = trimmed
+        if let coord = userCoordinate {
+            request.region = MKCoordinateRegion(
+                center: coord,
+                span: MKCoordinateSpan(latitudeDelta: 0.25, longitudeDelta: 0.25)
+            )
+        }
+
+        MKLocalSearch(request: request).start { response, _ in
+            guard let item = response?.mapItems.first else {
+                routeStatus = "Cíl nenalezen"
+                return
+            }
+            routeDestinationCoordinate = item.placemark.coordinate
+            routeStatus = "Otevírám Apple Maps…"
+            item.openInMaps(launchOptions: [
+                MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving
+            ])
+        }
     }
 }
 
@@ -509,6 +620,7 @@ private struct PlayerWorkspaceView: View {
     let mapOnLeft: Bool
     let splitRatio: SplitRatioPreset
     let userCoordinate: CLLocationCoordinate2D?
+    let locationStatusMessage: String?
     let onSeekCompleted: (Double) -> Void
 
     var body: some View {
@@ -530,38 +642,54 @@ private struct PlayerWorkspaceView: View {
 
                     HStack(spacing: spacing) {
                         if mapOnLeft {
-                            CarNavigationMapPane(userCoordinate: userCoordinate)
-                                .frame(width: firstWidth)
+                            CarNavigationMapPane(
+                                userCoordinate: userCoordinate,
+                                locationStatusMessage: locationStatusMessage
+                            )
+                            .frame(width: firstWidth)
+                            .clipped()
 
                             PlayerControlsPane(
                                 progressMs: progressMs,
+                                availableWidth: secondWidth,
                                 compact: true,
                                 onSeekCompleted: onSeekCompleted
                             )
                             .frame(width: secondWidth)
+                            .clipped()
                         } else {
                             PlayerControlsPane(
                                 progressMs: progressMs,
+                                availableWidth: firstWidth,
                                 compact: true,
                                 onSeekCompleted: onSeekCompleted
                             )
                             .frame(width: firstWidth)
+                            .clipped()
 
-                            CarNavigationMapPane(userCoordinate: userCoordinate)
-                                .frame(width: secondWidth)
+                            CarNavigationMapPane(
+                                userCoordinate: userCoordinate,
+                                locationStatusMessage: locationStatusMessage
+                            )
+                            .frame(width: secondWidth)
+                            .clipped()
                         }
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 56)
-                    .padding(.bottom, 14)
+                    .padding(.top, 54)
+                    .padding(.bottom, 12)
                 }
             } else {
-                PlayerControlsPane(
-                    progressMs: progressMs,
-                    compact: false,
-                    onSeekCompleted: onSeekCompleted
-                )
-                .padding(.horizontal, 24)
+                GeometryReader { proxy in
+                    PlayerControlsPane(
+                        progressMs: progressMs,
+                        availableWidth: max(proxy.size.width - 48, 240),
+                        compact: false,
+                        onSeekCompleted: onSeekCompleted
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 24)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -580,6 +708,7 @@ private struct PlayerWorkspaceView: View {
 private struct PlayerControlsPane: View {
     @EnvironmentObject private var spotify: Spotify
     let progressMs: Double
+    let availableWidth: CGFloat
     let compact: Bool
     let onSeekCompleted: (Double) -> Void
 
@@ -615,12 +744,16 @@ private struct PlayerControlsPane: View {
     }
 
     var body: some View {
-        let coverSize: CGFloat = compact ? 92 : 184
-        let coverRadius: CGFloat = compact ? 20 : 32
-        let titleSize: CGFloat = compact ? 20 : 28
-        let artistSize: CGFloat = compact ? 14 : 17
+        let coverSize: CGFloat = compact ? min(max(availableWidth * 0.24, 68), 96) : 184
+        let coverRadius: CGFloat = compact ? 18 : 32
+        let titleSize: CGFloat = compact ? 18 : 28
+        let artistSize: CGFloat = compact ? 13 : 17
+        let transportSpacing: CGFloat = compact ? 6 : 14
+        let sideBtnSize: CGFloat = compact ? 38 : 48
+        let navBtnSize: CGFloat = compact ? 44 : 58
+        let playBtnSize: CGFloat = compact ? 52 : 72
 
-        HStack(alignment: .center, spacing: compact ? 14 : 28) {
+        HStack(alignment: .center, spacing: compact ? 12 : 28) {
             SquircleCoverView(
                 url: spotify.playback?.item?.album?.images?.first?.url,
                 size: coverSize,
@@ -628,8 +761,8 @@ private struct PlayerControlsPane: View {
                 fallbackSymbol: "music.note"
             )
 
-            VStack(alignment: .leading, spacing: compact ? 10 : 14) {
-                VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: compact ? 8 : 14) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(spotify.playback?.item?.name ?? "Nic nehraje")
                         .font(.system(size: titleSize, weight: .bold))
                         .foregroundStyle(.white)
@@ -700,11 +833,11 @@ private struct PlayerControlsPane: View {
                         Spacer()
                         Text(formatTime(ms: Int(durationMs)))
                     }
-                    .font(.system(size: compact ? 12 : 14, weight: .medium).monospacedDigit())
+                    .font(.system(size: compact ? 11 : 14, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.62))
                 }
 
-                HStack(spacing: compact ? 10 : 14) {
+                HStack(spacing: transportSpacing) {
                     Button {
                         let nextState = !shuffleEnabled
                         optimisticShuffle = nextState
@@ -715,9 +848,9 @@ private struct PlayerControlsPane: View {
                         }
                     } label: {
                         Image(systemName: "shuffle")
-                            .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                            .font(.system(size: compact ? 14 : 17, weight: .semibold))
                             .foregroundStyle(shuffleEnabled ? SpotifyGreen.highlight : .white.opacity(0.75))
-                            .frame(width: compact ? 42 : 48, height: compact ? 42 : 48)
+                            .frame(width: sideBtnSize, height: sideBtnSize)
                             .background(
                                 Circle()
                                     .fill(shuffleEnabled ? SpotifyGreen.highlight.opacity(0.18) : Color.white.opacity(0.12))
@@ -732,9 +865,9 @@ private struct PlayerControlsPane: View {
                         }
                     } label: {
                         Image(systemName: "backward.fill")
-                            .font(.system(size: compact ? 17 : 20, weight: .semibold))
+                            .font(.system(size: compact ? 15 : 20, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: compact ? 48 : 58, height: compact ? 48 : 58)
+                            .frame(width: navBtnSize, height: navBtnSize)
                             .background(Circle().fill(Color.white.opacity(0.14)))
                     }
                     .buttonStyle(.plain)
@@ -748,9 +881,9 @@ private struct PlayerControlsPane: View {
                         }
                     } label: {
                         Image(systemName: effectivePlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: compact ? 20 : 25, weight: .bold))
+                            .font(.system(size: compact ? 18 : 25, weight: .bold))
                             .foregroundStyle(.black)
-                            .frame(width: compact ? 58 : 72, height: compact ? 58 : 72)
+                            .frame(width: playBtnSize, height: playBtnSize)
                             .background(Circle().fill(Color.white))
                     }
                     .buttonStyle(.plain)
@@ -762,9 +895,9 @@ private struct PlayerControlsPane: View {
                         }
                     } label: {
                         Image(systemName: "forward.fill")
-                            .font(.system(size: compact ? 17 : 20, weight: .semibold))
+                            .font(.system(size: compact ? 15 : 20, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: compact ? 48 : 58, height: compact ? 48 : 58)
+                            .frame(width: navBtnSize, height: navBtnSize)
                             .background(Circle().fill(Color.white.opacity(0.14)))
                     }
                     .buttonStyle(.plain)
@@ -784,9 +917,9 @@ private struct PlayerControlsPane: View {
                         }
                     } label: {
                         Image(systemName: repeatMode == "track" ? "repeat.1" : "repeat")
-                            .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                            .font(.system(size: compact ? 14 : 17, weight: .semibold))
                             .foregroundStyle(repeatMode == "off" ? .white.opacity(0.75) : SpotifyGreen.highlight)
-                            .frame(width: compact ? 42 : 48, height: compact ? 42 : 48)
+                            .frame(width: sideBtnSize, height: sideBtnSize)
                             .background(
                                 Circle()
                                     .fill(repeatMode == "off" ? Color.white.opacity(0.12) : SpotifyGreen.highlight.opacity(0.18))

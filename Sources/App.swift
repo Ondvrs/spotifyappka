@@ -137,32 +137,36 @@ private struct AppleBackdropView: View {
     let coverURL: URL?
 
     var body: some View {
-        ZStack {
-            Color.black
+        GeometryReader { proxy in
+            ZStack {
+                Color.black
 
-            if let coverURL {
-                AsyncImage(url: coverURL) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .scaleEffect(1.35)
-                            .blur(radius: 70)
-                            .opacity(0.32)
+                if let coverURL {
+                    AsyncImage(url: coverURL) { phase in
+                        if case .success(let image) = phase {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: proxy.size.width, height: proxy.size.height)
+                                .scaleEffect(1.2)
+                                .blur(radius: 70)
+                                .opacity(0.32)
+                        }
                     }
+                    .id(coverURL)
                 }
-                .id(coverURL)
-            }
 
-            LinearGradient(
-                colors: [
-                    Color.black.opacity(0.35),
-                    Color.black.opacity(0.72)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(0.35),
+                        Color.black.opacity(0.72)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -185,8 +189,7 @@ private struct MainShellView: View {
                 case .player:
                     PlayerHomeView(
                         isLoading: isLoadingInitial,
-                        progressMs: currentInterpolatedProgressMs(),
-                        onOpenMenu: { screen = .menu }
+                        progressMs: currentInterpolatedProgressMs()
                     )
                 case .menu:
                     CombinedLibraryMenuView(
@@ -201,6 +204,23 @@ private struct MainShellView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay(alignment: .topTrailing) {
+            if case .player = screen {
+                Button {
+                    screen = .menu
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 42, height: 42)
+                        .background(Circle().fill(Color.white.opacity(0.16)))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 10)
+                .padding(.trailing, 20)
+                .zIndex(10)
+            }
         }
         .task {
             isLoadingInitial = true
@@ -316,7 +336,6 @@ private struct PlayerHomeView: View {
     @EnvironmentObject private var spotify: Spotify
     let isLoading: Bool
     let progressMs: Double
-    let onOpenMenu: () -> Void
 
     @State private var optimisticPlaying: Bool?
 
@@ -443,15 +462,6 @@ private struct PlayerHomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            TopBarView(
-                title: "",
-                showBack: false,
-                onBack: nil,
-                trailingSystemImage: "list.bullet",
-                onTrailing: onOpenMenu
-            )
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !spotify.message.isEmpty {
                 Text(spotify.message)

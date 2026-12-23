@@ -15,8 +15,15 @@ struct Playback: Decodable {
         let album: Album?
         let artists: [Artist]?
     }
+    struct Device: Decodable {
+        let id: String?
+        let volume_percent: Int?
+    }
     let is_playing: Bool?
     let progress_ms: Int?
+    let shuffle_state: Bool?
+    let repeat_state: String?
+    let device: Device?
     let item: Item?
 }
 
@@ -191,6 +198,57 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
         }
     }
 
+    func setVolume(_ percent: Int) async {
+        guard loggedIn else { return }
+        let clamped = min(max(percent, 0), 100)
+        do {
+            _ = try await authedRequest(path: "v1/me/player/volume?volume_percent=\(clamped)", method: "PUT")
+            message = ""
+            try? await Task.sleep(for: .milliseconds(250))
+            await refresh()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func toggleShuffle() async {
+        guard loggedIn else { return }
+        let nextState = !(playback?.shuffle_state ?? false)
+        do {
+            _ = try await authedRequest(
+                path: "v1/me/player/shuffle?state=\(nextState ? "true" : "false")",
+                method: "PUT"
+            )
+            message = ""
+            try? await Task.sleep(for: .milliseconds(300))
+            await refresh()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func cycleRepeat() async {
+        guard loggedIn else { return }
+        let current = playback?.repeat_state ?? "off"
+        let nextMode: String
+        switch current {
+        case "off":
+            nextMode = "context"
+        case "context":
+            nextMode = "track"
+        default:
+            nextMode = "off"
+        }
+        do {
+            _ = try await authedRequest(path: "v1/me/player/repeat?state=\(nextMode)", method: "PUT")
+            message = ""
+            try? await Task.sleep(for: .milliseconds(300))
+            await refresh()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
     private func firstDeviceID() async -> String? {
         guard let data = try? await authedRequest(path: "v1/me/player/devices", method: "GET"),
               let res = try? JSONDecoder().decode(DevicesResponse.self, from: data) else {
@@ -220,106 +278,3 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             try applyTokenResponse(data)
             loggedIn = true
             message = ""
-            await refresh()
-        } catch {
-            message = error.localizedDescription
-        }
-    }
-
-    private func refreshTokenIfNeeded() async throws {
-        guard let refreshTok else {
-            logout()
-            throw APIError(statusCode: 401, message: "Chybí refresh token.")
-        }
-
-        var req = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.httpBody = formBody([
-            "grant_type": "refresh_token",
-            "refresh_token": refreshTok,
-            "client_id": client
-        ])
-
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            logout()
-            throw APIError(statusCode: 401, message: "Relace vypršela, přihlas se znovu.")
-        }
-        try applyTokenResponse(data)
-    }
-
-    private func applyTokenResponse(_ data: Data) throws {
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let access = json["access_token"] as? String else {
-            throw APIError(statusCode: 500, message: "Neplatná odpověď token endpointu.")
-        }
-        token = access
-        if let newRefresh = json["refresh_token"] as? String, !newRefresh.isEmpty {
-            refreshTok = newRefresh
-        }
-    }
-
-    private func authedRequest(path: String, method: String, body: Data? = nil) async throws -> Data {
-        if token == nil {
-            try await refreshTokenIfNeeded()
-        }
-
-        let first = try await perform(path: path, method: method, body: body)
-        if first.status == 401 {
-            try await refreshTokenIfNeeded()
-            let second = try await perform(path: path, method: method, body: body)
-            guard (200..<300).contains(second.status) else {
-                throw APIError(statusCode: second.status, message: "Chyba Spotify API (\(second.status)).")
-            }
-            return second.data
-        }
-
-        guard (200..<300).contains(first.status) else {
-            throw APIError(statusCode: first.status, message: "Chyba Spotify API (\(first.status)).")
-        }
-        return first.data
-    }
-
-    private func perform(path: String, method: String, body: Data?) async throws -> (data: Data, status: Int) {
-        var req = URLRequest(url: URL(string: "https://api.spotify.com/\(path)")!)
-        req.httpMethod = method
-        if let token {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        if let body {
-            req.httpBody = body
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
-
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 500
-        return (data, status)
-    }
-
-    private func formBody(_ params: [String: String]) -> Data? {
-        var comps = URLComponents()
-        comps.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
-        return comps.percentEncodedQuery?.data(using: .utf8)
-    }
-
-    private static func randomString(_ length: Int) -> String {
-        let chars = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        return String((0..<length).map { _ in chars.randomElement()! })
-    }
-
-    private static func codeChallenge(verifier: String) -> String {
-        let hash = SHA256.hash(data: Data(verifier.utf8))
-        return Data(hash)
-            .base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    private struct APIError: LocalizedError {
-        let statusCode: Int
-        let message: String
-        var errorDescription: String? { message }
-    }
-}

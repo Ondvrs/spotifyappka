@@ -1226,6 +1226,12 @@ private struct EntryDetailView: View {
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.60))
                 Spacer()
+            } else if tracks.isEmpty {
+                Spacer()
+                Text("Žádné skladby k zobrazení")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.60))
+                Spacer()
             } else {
                 ScrollView {
                     LazyVStack(spacing: 6) {

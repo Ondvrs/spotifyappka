@@ -66,21 +66,11 @@ struct SavedAlbum: Decodable, Identifiable {
 }
 
 struct TrackItem: Decodable, Identifiable {
-    private let spotifyID: String?
     let name: String
     let uri: String
     let duration_ms: Int?
     let artists: [ArtistInfo]?
     let album: AlbumInfo?
-
-    enum CodingKeys: String, CodingKey {
-        case spotifyID = "id"
-        case name
-        case uri
-        case duration_ms
-        case artists
-        case album
-    }
 
     var identifier: String { "\(uri)-\(name)" }
     var id: String { identifier }
@@ -279,7 +269,6 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             let page = try JSONDecoder().decode(AlbumTracksPage.self, from: data)
             return page.items.map { item in
                 TrackItem(
-                    spotifyID: item.spotifyID,
                     name: item.name,
                     uri: item.uri,
                     duration_ms: item.duration_ms,

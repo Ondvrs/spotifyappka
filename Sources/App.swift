@@ -1,333 +1,465 @@
 import SwiftUI
 
+private enum LibrarySource {
+    case playlist(Playlist)
+    case album(AlbumInfo)
+
+    var title: String {
+        switch self {
+        case .playlist(let p): return p.name
+        case .album(let a): return a.name
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .playlist: return "Playlist"
+        case .album(let a): return a.artistSummary.isEmpty ? "Album" : a.artistSummary
+        }
+    }
+
+    var contextURI: String {
+        switch self {
+        case .playlist(let p): return p.uri
+        case .album(let a): return a.uri
+        }
+    }
+
+    var coverURL: URL? {
+        switch self {
+        case .playlist(let p): return p.coverURL
+        case .album(let a): return a.coverURL
+        }
+    }
+}
+
 @main
-struct CarPlayerApp: App {
+struct CruisifyApp: App {
     @StateObject private var spotify = Spotify()
 
     var body: some Scene {
         WindowGroup {
-            Group {
-                if spotify.loggedIn {
-                    PlayerView()
-                } else {
-                    LoginView()
-                }
-            }
-            .environmentObject(spotify)
-            .preferredColorScheme(.dark)
-            .onAppear {
-                UIApplication.shared.isIdleTimerDisabled = true
+            RootView()
+                .environmentObject(spotify)
+                .preferredColorScheme(.dark)
+        }
+    }
+}
+
+private struct RootView: View {
+    @EnvironmentObject private var spotify: Spotify
+
+    var body: some View {
+        Group {
+            if spotify.loggedIn {
+                MainCruisifyView()
+            } else {
+                LoginView()
             }
         }
     }
 }
 
-struct LoginView: View {
-    @EnvironmentObject var spotify: Spotify
-    @AppStorage("client") private var clientID = ""
+private struct LoginView: View {
+    @EnvironmentObject private var spotify: Spotify
+    @State private var clientID = ""
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.06, green: 0.08, blue: 0.12), .black],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+        VStack(spacing: 18) {
+            Text("Cruisify")
+                .font(.largeTitle.bold())
 
-            VStack(spacing: 20) {
-                Image(systemName: "car.fill")
-                    .font(.system(size: 46))
-                    .foregroundStyle(.white)
-                    .padding(18)
-                    .background(.ultraThinMaterial, in: Circle())
+            TextField("Spotify Client ID", text: $clientID)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding()
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                .frame(maxWidth: 420)
 
-                Text("CarPlayer")
-                    .font(.system(size: 38, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+            Button("Přihlásit přes Spotify") {
+                spotify.login(clientID: clientID)
+            }
+            .buttonStyle(.borderedProminent)
 
-                TextField("Spotify Client ID", text: $clientID)
-                    .padding()
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: 420)
+            if !spotify.message.isEmpty {
+                Text(spotify.message)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding()
+    }
+}
+
+private struct MainCruisifyView: View {
+    @EnvironmentObject private var spotify: Spotify
+    @State private var selectedSource: LibrarySource?
+
+    var body: some View {
+        HStack(spacing: 16) {
+            LibraryMenuView(selectedSource: $selectedSource)
+                .frame(maxWidth: .infinity)
+
+            NowPlayingPaneView(selectedSource: $selectedSource)
+                .frame(width: 340)
+        }
+        .padding()
+        .background(Color.black.ignoresSafeArea())
+        .task {
+            await spotify.refresh()
+            await spotify.loadLibrary()
+        }
+    }
+}
+
+private struct LibraryMenuView: View {
+    @EnvironmentObject private var spotify: Spotify
+    @Binding var selectedSource: LibrarySource?
+    @State private var tab = 0 // 0 = Playlisty, 1 = Alba
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 145), spacing: 14)
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Picker("Knihovna", selection: $tab) {
+                    Text("Playlisty").tag(0)
+                    Text("Alba").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260)
+
+                Spacer()
 
                 Button {
-                    spotify.login(clientID: clientID)
+                    Task { await spotify.loadLibrary() }
                 } label: {
-                    Text("Přihlásit přes Spotify")
-                        .font(.headline)
-                        .foregroundStyle(.black)
-                        .frame(maxWidth: 420, minHeight: 54)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    Image(systemName: "arrow.clockwise")
+                        .font(.title3)
                 }
-                .buttonStyle(PressScaleStyle())
-                .disabled(clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .opacity(clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
+                .buttonStyle(.bordered)
+            }
 
-                if !spotify.message.isEmpty {
-                    Text(spotify.message)
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
+            if let active = selectedSource {
+                SourceDetailView(source: active) {
+                    selectedSource = nil
+                }
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 14) {
+                        if tab == 0 {
+                            ForEach(spotify.playlists) { playlist in
+                                CoverTileView(
+                                    title: playlist.name,
+                                    subtitle: "Playlist",
+                                    coverURL: playlist.coverURL,
+                                    fallbackIcon: "music.note.list"
+                                )
+                                .onTapGesture {
+                                    selectedSource = .playlist(playlist)
+                                }
+                            }
+                        } else {
+                            ForEach(spotify.albums) { album in
+                                CoverTileView(
+                                    title: album.name,
+                                    subtitle: album.artistSummary,
+                                    coverURL: album.coverURL,
+                                    fallbackIcon: "square.stack"
+                                )
+                                .onTapGesture {
+                                    selectedSource = .album(album)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
                 }
             }
-            .padding()
         }
     }
 }
 
-struct PlayerView: View {
-    @EnvironmentObject var spotify: Spotify
-    @Environment(\.openURL) private var openURL
-    @State private var showList = false
+private struct CoverTileView: View {
+    let title: String
+    let subtitle: String
+    let coverURL: URL?
+    let fallbackIcon: String
 
     var body: some View {
-        let track = spotify.playback?.item
-        let playing = spotify.playback?.is_playing ?? false
-        let artworkURL = track?.album?.images?.first?.url
-        let progress = spotify.playback?.progress_ms ?? 0
-        let duration = track?.duration_ms ?? 0
-
-        ZStack {
-            backgroundLayer(url: artworkURL)
-
-            VStack(spacing: 0) {
-                HStack {
-                    Spacer()
-                    HStack(spacing: 12) {
-                        topIconButton(systemName: "music.note.list", label: "Playlisty") {
-                            showList = true
-                        }
-                        topIconButton(systemName: "arrow.up.forward.app", label: "Otevřít Spotify") {
-                            if let url = URL(string: "spotify:") {
-                                openURL(url)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 36)
-                .padding(.top, 16)
-
-                HStack(spacing: 42) {
-                    artworkView(url: artworkURL, isPlaying: playing)
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        Spacer()
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(track?.name ?? "Nic nehraje")
-                                .font(.system(size: 36, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
-                                .minimumScaleFactor(0.75)
-
-                            Text(track?.artists?.map(\.name).joined(separator: ", ") ?? "Spotify")
-                                .font(.system(size: 22, weight: .medium, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.68))
-                                .lineLimit(1)
-                        }
-
-                        if duration > 0 {
-                            progressBar(progress: progress, duration: duration)
-                                .padding(.top, 20)
-                        }
-
-                        Spacer()
-
-                        HStack(spacing: 22) {
-                            skipButton(systemName: "backward.fill", label: "Předchozí") {
-                                await spotify.send("previous", "POST")
-                            }
-
-                            playPauseButton(isPlaying: playing) {
-                                await spotify.send(playing ? "pause" : "play", "PUT")
-                            }
-
-                            skipButton(systemName: "forward.fill", label: "Další") {
-                                await spotify.send("next", "POST")
-                            }
-                        }
-
-                        if !spotify.message.isEmpty {
-                            Text(spotify.message)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.orange)
-                                .padding(.top, 12)
-                        }
-
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 44)
-                .padding(.bottom, 24)
-            }
-        }
-        .task {
-            while !Task.isCancelled {
-                await spotify.refresh()
-                try? await Task.sleep(for: .seconds(3))
-            }
-        }
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: playing)
-        .sheet(isPresented: $showList) {
-            NavigationStack {
-                List(spotify.playlists, id: \.uri) { list in
-                    Button {
-                        showList = false
-                        Task { await spotify.send("play", "PUT", context: list.uri) }
-                    } label: {
-                        Text(list.name)
-                            .font(.title3.weight(.medium))
-                            .frame(minHeight: 54)
-                    }
-                }
-                .navigationTitle("Playlisty")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Zavřít") { showList = false }
-                    }
-                    ToolbarItem(placement: .destructiveAction) {
-                        Button("Odhlásit") {
-                            showList = false
-                            spotify.logout()
-                        }
-                    }
-                }
-                .task {
-                    await spotify.loadPlaylists()
-                }
-            }
-            .preferredColorScheme(.dark)
-        }
-    }
-
-    @ViewBuilder
-    private func backgroundLayer(url: URL?) -> some View {
-        ZStack {
-            Color.black
-
-            if let url {
-                AsyncImage(url: url) { image in
+        VStack(alignment: .leading, spacing: 8) {
+            AsyncImage(url: coverURL) { phase in
+                switch phase {
+                case .success(let image):
                     image
                         .resizable()
                         .scaledToFill()
-                } placeholder: {
-                    Color.black
-                }
-                .blur(radius: 58)
-                .saturation(1.35)
-                .opacity(0.55)
-            }
-
-            LinearGradient(
-                colors: [.black.opacity(0.22), .black.opacity(0.68)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .ignoresSafeArea()
-    }
-
-    private func artworkView(url: URL?, isPlaying: Bool) -> some View {
-        AsyncImage(url: url) { image in
-            image
-                .resizable()
-                .scaledToFill()
-        } placeholder: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(.white.opacity(0.08))
-                Image(systemName: "music.note")
-                    .font(.system(size: 64, weight: .light))
-                    .foregroundStyle(.white.opacity(0.35))
-            }
-        }
-        .frame(width: 260, height: 260)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .shadow(color: .black.opacity(0.45), radius: isPlaying ? 28 : 12, x: 0, y: 14)
-        .scaleEffect(isPlaying ? 1.0 : 0.92)
-    }
-
-    private func progressBar(progress: Int, duration: Int) -> some View {
-        let ratio = min(max(Double(progress) / Double(max(duration, 1)), 0), 1)
-        return VStack(spacing: 6) {
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(.white.opacity(0.2))
-                    Capsule()
-                        .fill(.white.opacity(0.9))
-                        .frame(width: geo.size.width * ratio)
+                case .failure:
+                    placeholder
+                default:
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.white.opacity(0.06))
                 }
             }
-            .frame(height: 5)
+            .frame(height: 135)
+            .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
 
-            HStack {
-                Text(formatTime(progress))
-                Spacer()
-                Text(formatTime(duration))
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.55))
         }
-        .frame(maxWidth: 320)
+        .padding(8)
+        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func formatTime(_ ms: Int) -> String {
-        let totalSeconds = max(ms / 1000, 0)
-        return String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
-    }
-
-    private func topIconButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
-                .frame(width: 44, height: 44)
-                .background(.ultraThinMaterial, in: Circle())
+    private var placeholder: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12)
+                .fill(.white.opacity(0.08))
+            Image(systemName: fallbackIcon)
+                .font(.title2)
+                .foregroundStyle(.secondary)
         }
-        .buttonStyle(PressScaleStyle())
-        .accessibilityLabel(label)
-    }
-
-    private func skipButton(systemName: String, label: String, action: @escaping () async -> Void) -> some View {
-        Button {
-            Task { await action() }
-        } label: {
-            Image(systemName: systemName)
-                .font(.system(size: 30, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 84, height: 84)
-                .background(.ultraThinMaterial, in: Circle())
-        }
-        .buttonStyle(PressScaleStyle())
-        .accessibilityLabel(label)
-    }
-
-    private func playPauseButton(isPlaying: Bool, action: @escaping () async -> Void) -> some View {
-        Button {
-            Task { await action() }
-        } label: {
-            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 38, weight: .bold))
-                .foregroundStyle(.black)
-                .frame(width: 98, height: 98)
-                .background(.white, in: Circle())
-                .shadow(color: .black.opacity(0.25), radius: 14, x: 0, y: 6)
-        }
-        .buttonStyle(PressScaleStyle())
-        .accessibilityLabel(isPlaying ? "Pauza" : "Přehrát")
     }
 }
 
-struct PressScaleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+private struct SourceDetailView: View {
+    @EnvironmentObject private var spotify: Spotify
+    let source: LibrarySource
+    let onBack: () -> Void
+
+    @State private var tracks: [TrackItem] = []
+    @State private var loading = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Button {
+                    onBack()
+                } label: {
+                    Label("Zpět", systemImage: "chevron.left")
+                }
+                .buttonStyle(.bordered)
+
+                AsyncImage(url: source.coverURL) { phase in
+                    if case .success(let image) = phase {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Color.white.opacity(0.08)
+                    }
+                }
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(source.title)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text(source.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    Task {
+                        await spotify.playContext(contextURI: source.contextURI, shuffle: true)
+                    }
+                } label: {
+                    Label("Shuffle", systemImage: "shuffle")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+            }
+
+            if loading {
+                ProgressView("Načítám skladby...")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(Array(tracks.enumerated()), id: \.element.identifier) { index, track in
+                        Button {
+                            Task {
+                                await spotify.playContext(
+                                    contextURI: source.contextURI,
+                                    trackIndex: index,
+                                    shuffle: false
+                                )
+                            }
+                        } label: {
+                            HStack {
+                                Text("\(index + 1)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 24, alignment: .leading)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(track.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    if !track.artistSummary.isEmpty {
+                                        Text(track.artistSummary)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+
+                                Spacer()
+
+                                if let ms = track.duration_ms {
+                                    Text(formatDuration(ms: ms))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .task(id: source.contextURI) {
+            loading = true
+            switch source {
+            case .playlist(let p):
+                tracks = await spotify.fetchPlaylistTracks(playlist: p)
+            case .album(let a):
+                tracks = await spotify.fetchAlbumTracks(album: a)
+            }
+            loading = false
+        }
+    }
+
+    private func formatDuration(ms: Int) -> String {
+        let totalSec = max(ms / 1000, 0)
+        return String(format: "%d:%02d", totalSec / 60, totalSec % 60)
+    }
+}
+
+private struct NowPlayingPaneView: View {
+    @EnvironmentObject private var spotify: Spotify
+    @Binding var selectedSource: LibrarySource?
+
+    private var vol: Int {
+        spotify.playback?.device?.volume_percent ?? 50
+    }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            AsyncImage(url: spotify.playback?.item?.album?.images?.first?.url) { phase in
+                if case .success(let image) = phase {
+                    image.resizable().scaledToFill()
+                } else {
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(.white.opacity(0.08))
+                        .overlay {
+                            Image(systemName: "car.fill")
+                                .font(.largeTitle)
+                                .foregroundStyle(.secondary)
+                        }
+                }
+            }
+            .frame(width: 150, height: 150)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+
+            VStack(spacing: 4) {
+                Text(spotify.playback?.item?.name ?? "Nic nehraje")
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: 14) {
+                Button {
+                    Task { await spotify.toggleShuffle() }
+                } label: {
+                    Image(systemName: "shuffle")
+                        .foregroundStyle(spotify.playback?.shuffle_state == true ? .green : .white)
+                }
+
+                Button {
+                    Task { await spotify.send("previous", "POST") }
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.title3)
+                }
+
+                Button {
+                    let playing = spotify.playback?.is_playing == true
+                    Task { await spotify.send(playing ? "pause" : "play", "PUT") }
+                } label: {
+                    Image(systemName: spotify.playback?.is_playing == true ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 44))
+                }
+
+                Button {
+                    Task { await spotify.send("next", "POST") }
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.title3)
+                }
+
+                Button {
+                    Task { await spotify.cycleRepeat() }
+                } label: {
+                    Image(systemName: spotify.playback?.repeat_state == "track" ? "repeat.1" : "repeat")
+                        .foregroundStyle(spotify.playback?.repeat_state != "off" && spotify.playback?.repeat_state != nil ? .green : .white)
+                }
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 12) {
+                Button("-10%") {
+                    Task { await spotify.setVolume(vol - 10) }
+                }
+                .buttonStyle(.bordered)
+
+                Text("\(vol)%")
+                    .font(.footnote.monospacedDigit())
+                    .frame(width: 44)
+
+                Button("+10%") {
+                    Task { await spotify.setVolume(vol + 10) }
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if !spotify.message.isEmpty {
+                Text(spotify.message)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
+
+            Spacer(minLength: 0)
+
+            Button("Odhlásit", role: .destructive) {
+                selectedSource = nil
+                spotify.logout()
+            }
+            .font(.caption)
+        }
+        .padding()
+        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
     }
 }

@@ -43,7 +43,6 @@ struct AlbumInfo: Decodable, Identifiable {
     let artists: [ArtistInfo]?
 
     var identifier: String { id ?? uri }
-    var id: String { identifier }
     var coverURL: URL? { images?.first?.url }
     var artistSummary: String {
         artists?.map(\.name).joined(separator: ", ") ?? ""
@@ -57,23 +56,31 @@ struct Playlist: Decodable, Identifiable {
     let images: [CoverImage]?
 
     var identifier: String { id ?? uri }
-    var id: String { identifier }
     var coverURL: URL? { images?.first?.url }
 }
 
 struct SavedAlbum: Decodable, Identifiable {
     let album: AlbumInfo
 
-    var id: String { album.id }
+    var id: String { album.id ?? album.uri }
 }
 
 struct TrackItem: Decodable, Identifiable {
-    let id: String?
+    private let spotifyID: String?
     let name: String
     let uri: String
     let duration_ms: Int?
     let artists: [ArtistInfo]?
     let album: AlbumInfo?
+
+    enum CodingKeys: String, CodingKey {
+        case spotifyID = "id"
+        case name
+        case uri
+        case duration_ms
+        case artists
+        case album
+    }
 
     var identifier: String { "\(uri)-\(name)" }
     var id: String { identifier }
@@ -272,7 +279,7 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             let page = try JSONDecoder().decode(AlbumTracksPage.self, from: data)
             return page.items.map { item in
                 TrackItem(
-                    id: item.id,
+                    spotifyID: item.spotifyID,
                     name: item.name,
                     uri: item.uri,
                     duration_ms: item.duration_ms,

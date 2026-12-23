@@ -57,6 +57,17 @@ struct Playlist: Decodable, Identifiable {
 
     var identifier: String { id ?? uri }
     var coverURL: URL? { images?.first?.url }
+
+    var resolvedID: String? {
+        if let id, !id.isEmpty {
+            return id
+        }
+        let parts = uri.split(separator: ":")
+        if parts.count >= 3, parts[1] == "playlist" {
+            return String(parts[2])
+        }
+        return nil
+    }
 }
 
 struct SavedAlbum: Decodable, Identifiable {
@@ -80,6 +91,48 @@ struct TrackItem: Decodable, Identifiable {
     var coverURL: URL? { album?.coverURL }
 }
 
+private struct FlexibleTrackItem: Decodable {
+    let name: String?
+    let uri: String?
+    let duration_ms: Int?
+    let artists: [ArtistInfo]?
+    let album: AlbumInfo?
+
+    func asTrackItem() -> TrackItem? {
+        guard let uri, !uri.isEmpty else { return nil }
+        let title = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Neznámá skladba"
+        return TrackItem(
+            name: title,
+            uri: uri,
+            duration_ms: duration_ms,
+            artists: artists,
+            album: album
+        )
+    }
+}
+
+private struct SafePlaylistTrackEntry: Decodable {
+    let track: TrackItem?
+
+    private enum CodingKeys: String, CodingKey {
+        case track
+        case item
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let flex = try? container.decodeIfPresent(FlexibleTrackItem.self, forKey: .track),
+           let item = flex.asTrackItem() {
+            self.track = item
+        } else if let flexItem = try? container.decodeIfPresent(FlexibleTrackItem.self, forKey: .item),
+                  let item = flexItem.asTrackItem() {
+            self.track = item
+        } else {
+            self.track = nil
+        }
+    }
+}
+
 private struct PlaylistPage: Decodable {
     let items: [Playlist]
 }
@@ -88,12 +141,8 @@ private struct SavedAlbumPage: Decodable {
     let items: [SavedAlbum]
 }
 
-private struct PlaylistTrackEntry: Decodable {
-    let track: TrackItem?
-}
-
 private struct PlaylistTracksPage: Decodable {
-    let items: [PlaylistTrackEntry]
+    let items: [SafePlaylistTrackEntry]
 }
 
 private struct AlbumTracksPage: Decodable {
@@ -251,11 +300,15 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
     }
 
     func fetchPlaylistTracks(playlist: Playlist) async -> [TrackItem] {
-        guard loggedIn, let id = playlist.id else { return [] }
+        guard loggedIn, let id = playlist.resolvedID else { return [] }
         do {
             let data = try await authedRequest(path: "v1/playlists/\(id)/tracks?limit=100", method: "GET")
             let page = try JSONDecoder().decode(PlaylistTracksPage.self, from: data)
-            return page.items.compactMap(\.track).filter { !$0.uri.isEmpty }
+            let tracks = page.items.compactMap(\.track)
+            if tracks.isEmpty {
+                message = ""
+            }
+            return tracks
         } catch {
             message = error.localizedDescription
             return []

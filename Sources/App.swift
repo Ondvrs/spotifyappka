@@ -46,6 +46,14 @@ private enum ActiveScreen {
     case detail(LibraryEntry)
 }
 
+private enum SonyPalette {
+    static let bgBlack = Color(red: 0.03, green: 0.04, blue: 0.06)
+    static let panelFill = Color(red: 0.07, green: 0.10, blue: 0.15)
+    static let panelStroke = Color(red: 0.25, green: 0.56, blue: 0.88).opacity(0.32)
+    static let accentCyan = Color(red: 0.24, green: 0.68, blue: 1.0)
+    static let accentGlow = Color(red: 0.12, green: 0.42, blue: 0.78)
+}
+
 @main
 struct CruisifyApp: App {
     @StateObject private var spotify = Spotify()
@@ -70,7 +78,7 @@ private struct RootView: View {
                 LoginView()
             }
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(SonyPalette.bgBlack.ignoresSafeArea())
     }
 }
 
@@ -80,17 +88,21 @@ private struct LoginView: View {
 
     var body: some View {
         VStack(spacing: 22) {
-            RoundedRectangle(cornerRadius: 32, style: .continuous)
-                .fill(Color.white.opacity(0.10))
-                .frame(width: 92, height: 92)
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(SonyPalette.panelFill)
+                .frame(width: 90, height: 90)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .stroke(SonyPalette.panelStroke, lineWidth: 1.2)
+                }
                 .overlay {
                     Image(systemName: "car.fill")
-                        .font(.system(size: 38, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 36, weight: .semibold))
+                        .foregroundStyle(SonyPalette.accentCyan)
                 }
 
-            Text("Cruisify")
-                .font(.system(size: 30, weight: .bold))
+            Text("CRUISIFY")
+                .font(.system(size: 28, weight: .bold).monospaced())
                 .foregroundStyle(.white)
 
             TextField("Spotify Client ID", text: $clientID)
@@ -100,11 +112,11 @@ private struct LoginView: View {
                 .padding(.vertical, 15)
                 .foregroundStyle(.white)
                 .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color.white.opacity(0.10))
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(SonyPalette.panelFill)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(SonyPalette.panelStroke, lineWidth: 1)
                         )
                 )
                 .frame(maxWidth: 420)
@@ -113,18 +125,21 @@ private struct LoginView: View {
                 spotify.login(clientID: clientID)
             } label: {
                 Text("Přihlásit přes Spotify")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.black)
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(SonyPalette.bgBlack)
                     .padding(.horizontal, 28)
                     .padding(.vertical, 14)
-                    .background(Capsule().fill(Color.white))
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(SonyPalette.accentCyan)
+                    )
             }
             .buttonStyle(.plain)
 
             if !spotify.message.isEmpty {
                 Text(spotify.message)
-                    .font(.footnote)
-                    .foregroundStyle(Color.white.opacity(0.75))
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(.white.opacity(0.75))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)
             }
@@ -133,12 +148,12 @@ private struct LoginView: View {
     }
 }
 
-private struct AmbientBackdropView: View {
+private struct SonyBackdropView: View {
     let coverURL: URL?
 
     var body: some View {
         ZStack {
-            Color.black
+            SonyPalette.bgBlack
 
             if let coverURL {
                 AsyncImage(url: coverURL) { phase in
@@ -147,16 +162,26 @@ private struct AmbientBackdropView: View {
                             .resizable()
                             .scaledToFill()
                             .scaleEffect(1.35)
-                            .blur(radius: 65)
-                            .opacity(0.45)
+                            .blur(radius: 70)
+                            .opacity(0.28)
                     }
                 }
             }
 
+            RadialGradient(
+                colors: [
+                    SonyPalette.accentGlow.opacity(0.32),
+                    Color.clear
+                ],
+                center: .topLeading,
+                startRadius: 20,
+                endRadius: 520
+            )
+
             LinearGradient(
                 colors: [
-                    Color.black.opacity(0.35),
-                    Color.black.opacity(0.65)
+                    SonyPalette.bgBlack.opacity(0.45),
+                    SonyPalette.bgBlack.opacity(0.85)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -175,7 +200,7 @@ private struct MainShellView: View {
 
     var body: some View {
         ZStack {
-            AmbientBackdropView(coverURL: spotify.playback?.item?.album?.images?.first?.url)
+            SonyBackdropView(coverURL: spotify.playback?.item?.album?.images?.first?.url)
 
             Group {
                 switch screen {
@@ -263,7 +288,7 @@ private struct TopBarView: View {
                 Button(action: onBack) {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 15, weight: .bold))
                         Text("Zpět")
                             .font(.subheadline.weight(.semibold))
                     }
@@ -271,8 +296,12 @@ private struct TopBarView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(
-                        Capsule()
-                            .fill(Color.white.opacity(0.14))
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(SonyPalette.panelFill)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(SonyPalette.panelStroke, lineWidth: 1)
+                            )
                     )
                 }
                 .buttonStyle(.plain)
@@ -284,8 +313,8 @@ private struct TopBarView: View {
             Spacer()
 
             Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.85))
+                .font(.caption.weight(.bold).monospaced())
+                .foregroundStyle(SonyPalette.accentCyan)
                 .lineLimit(1)
 
             Spacer()
@@ -293,12 +322,16 @@ private struct TopBarView: View {
             if let trailingSystemImage, let onTrailing {
                 Button(action: onTrailing) {
                     Image(systemName: trailingSystemImage)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(SonyPalette.accentCyan)
                         .frame(width: 40, height: 40)
                         .background(
-                            Circle()
-                                .fill(Color.white.opacity(0.14))
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(SonyPalette.panelFill)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(SonyPalette.panelStroke, lineWidth: 1)
+                                )
                         )
                 }
                 .buttonStyle(.plain)
@@ -306,6 +339,12 @@ private struct TopBarView: View {
                 Color.clear
                     .frame(width: 40, height: 40)
             }
+        }
+        .padding(.bottom, 6)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(SonyPalette.panelStroke)
+                .frame(height: 1)
         }
     }
 }
@@ -334,7 +373,7 @@ private struct PlayerHomeView: View {
     var body: some View {
         VStack(spacing: 14) {
             TopBarView(
-                title: "",
+                title: "CD / BT AUDIO",
                 showBack: false,
                 onBack: nil,
                 trailingSystemImage: "list.bullet",
@@ -344,32 +383,32 @@ private struct PlayerHomeView: View {
             if isLoading && spotify.playback?.item == nil {
                 Spacer()
                 ProgressView()
-                    .tint(.white)
+                    .tint(SonyPalette.accentCyan)
                 Text("Načítám přehrávání…")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.65))
+                    .font(.subheadline.monospaced())
+                    .foregroundStyle(.white.opacity(0.68))
                 Spacer()
             } else {
                 Spacer(minLength: 2)
 
-                HStack(alignment: .center, spacing: 34) {
+                HStack(alignment: .center, spacing: 30) {
                     SquircleCoverView(
                         url: spotify.playback?.item?.album?.images?.first?.url,
-                        size: 210,
-                        cornerRadius: 34,
+                        size: 205,
+                        cornerRadius: 28,
                         fallbackSymbol: "music.note"
                     )
 
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 16) {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(spotify.playback?.item?.name ?? "Nic nehraje")
-                                .font(.system(size: 32, weight: .bold))
+                                .font(.system(size: 30, weight: .bold))
                                 .foregroundStyle(.white)
                                 .lineLimit(2)
 
                             Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
-                                .font(.system(size: 19, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.65))
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(SonyPalette.accentCyan.opacity(0.9))
                                 .lineLimit(1)
                         }
 
@@ -377,17 +416,17 @@ private struct PlayerHomeView: View {
                             GeometryReader { proxy in
                                 ZStack(alignment: .leading) {
                                     Capsule()
-                                        .fill(Color.white.opacity(0.24))
-                                        .frame(height: 4)
+                                        .fill(Color.white.opacity(0.18))
+                                        .frame(height: 5)
 
                                     Capsule()
-                                        .fill(Color.white)
-                                        .frame(width: proxy.size.width * progressFraction, height: 4)
+                                        .fill(SonyPalette.accentCyan)
+                                        .frame(width: proxy.size.width * progressFraction, height: 5)
 
                                     Circle()
-                                        .fill(Color.white)
-                                        .frame(width: 9, height: 9)
-                                        .offset(x: max(min(proxy.size.width * progressFraction - 4.5, proxy.size.width - 9), 0))
+                                        .fill(.white)
+                                        .frame(width: 10, height: 10)
+                                        .offset(x: max(min(proxy.size.width * progressFraction - 5, proxy.size.width - 10), 0))
                                 }
                             }
                             .frame(height: 10)
@@ -397,23 +436,27 @@ private struct PlayerHomeView: View {
                                 Spacer()
                                 Text(formatTime(ms: Int(durationMs)))
                             }
-                            .font(.system(size: 15, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.62))
+                            .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.68))
                         }
 
-                        HStack(spacing: 20) {
+                        HStack(spacing: 18) {
                             Button {
                                 Task {
                                     await spotify.send("previous", "POST")
                                 }
                             } label: {
                                 Image(systemName: "backward.fill")
-                                    .font(.system(size: 22, weight: .semibold))
+                                    .font(.system(size: 22, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 68, height: 68)
+                                    .frame(width: 66, height: 66)
                                     .background(
-                                        Circle()
-                                            .fill(Color.white.opacity(0.15))
+                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                            .fill(SonyPalette.panelFill)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                                    .stroke(SonyPalette.panelStroke, lineWidth: 1)
+                                            )
                                     )
                             }
                             .buttonStyle(.plain)
@@ -427,12 +470,12 @@ private struct PlayerHomeView: View {
                                 }
                             } label: {
                                 Image(systemName: effectivePlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 28, weight: .bold))
-                                    .foregroundStyle(.black)
-                                    .frame(width: 82, height: 82)
+                                    .font(.system(size: 27, weight: .bold))
+                                    .foregroundStyle(SonyPalette.bgBlack)
+                                    .frame(width: 82, height: 66)
                                     .background(
-                                        Circle()
-                                            .fill(Color.white)
+                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                            .fill(SonyPalette.accentCyan)
                                     )
                             }
                             .buttonStyle(.plain)
@@ -443,12 +486,16 @@ private struct PlayerHomeView: View {
                                 }
                             } label: {
                                 Image(systemName: "forward.fill")
-                                    .font(.system(size: 22, weight: .semibold))
+                                    .font(.system(size: 22, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 68, height: 68)
+                                    .frame(width: 66, height: 66)
                                     .background(
-                                        Circle()
-                                            .fill(Color.white.opacity(0.15))
+                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                            .fill(SonyPalette.panelFill)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                                    .stroke(SonyPalette.panelStroke, lineWidth: 1)
+                                            )
                                     )
                             }
                             .buttonStyle(.plain)
@@ -456,18 +503,27 @@ private struct PlayerHomeView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .padding(18)
+                .background(
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(SonyPalette.panelFill.opacity(0.68))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                                .stroke(SonyPalette.panelStroke, lineWidth: 1)
+                        )
+                )
 
                 Spacer(minLength: 2)
 
                 if !spotify.message.isEmpty {
                     Text(spotify.message)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.65))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.white.opacity(0.68))
                         .lineLimit(1)
                 }
             }
         }
-        .padding(.horizontal, 26)
+        .padding(.horizontal, 24)
         .padding(.top, 14)
         .padding(.bottom, 18)
         .onChange(of: spotify.playback?.is_playing) { _, _ in
@@ -495,7 +551,7 @@ private struct CombinedLibraryMenuView: View {
     var body: some View {
         VStack(spacing: 14) {
             TopBarView(
-                title: "Playlisty & Alba",
+                title: "LIBRARY",
                 showBack: true,
                 onBack: onBack,
                 trailingSystemImage: "arrow.clockwise",
@@ -513,8 +569,8 @@ private struct CombinedLibraryMenuView: View {
                             HStack(spacing: 14) {
                                 SquircleCoverView(
                                     url: item.coverURL,
-                                    size: 58,
-                                    cornerRadius: 15,
+                                    size: 56,
+                                    cornerRadius: 14,
                                     fallbackSymbol: "music.note.list"
                                 )
 
@@ -524,23 +580,27 @@ private struct CombinedLibraryMenuView: View {
                                         .foregroundStyle(.white)
                                         .lineLimit(1)
 
-                                    Text(item.subtitle)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.white.opacity(0.62))
+                                    Text(item.subtitle.uppercased())
+                                        .font(.caption2.weight(.semibold).monospaced())
+                                        .foregroundStyle(SonyPalette.accentCyan.opacity(0.85))
                                         .lineLimit(1)
                                 }
 
                                 Spacer()
 
                                 Image(systemName: "chevron.right")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.45))
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(SonyPalette.accentCyan.opacity(0.75))
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
                             .background(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .fill(Color.white.opacity(0.10))
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(SonyPalette.panelFill.opacity(0.82))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .stroke(SonyPalette.panelStroke, lineWidth: 1)
+                                    )
                             )
                         }
                         .buttonStyle(.plain)
@@ -566,7 +626,7 @@ private struct EntryDetailView: View {
     var body: some View {
         VStack(spacing: 14) {
             TopBarView(
-                title: entry.title,
+                title: entry.title.uppercased(),
                 showBack: true,
                 onBack: onBack,
                 trailingSystemImage: nil,
@@ -576,8 +636,8 @@ private struct EntryDetailView: View {
             HStack(spacing: 16) {
                 SquircleCoverView(
                     url: entry.coverURL,
-                    size: 74,
-                    cornerRadius: 18,
+                    size: 72,
+                    cornerRadius: 16,
                     fallbackSymbol: "music.note"
                 )
 
@@ -587,9 +647,9 @@ private struct EntryDetailView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
 
-                    Text(entry.subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.65))
+                    Text(entry.subtitle.uppercased())
+                        .font(.caption.weight(.semibold).monospaced())
+                        .foregroundStyle(SonyPalette.accentCyan.opacity(0.9))
                         .lineLimit(1)
                 }
 
@@ -606,26 +666,33 @@ private struct EntryDetailView: View {
                         Text("Shuffle")
                             .font(.subheadline.weight(.bold))
                     }
-                    .foregroundStyle(.black)
+                    .foregroundStyle(SonyPalette.bgBlack)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
-                    .background(Capsule().fill(Color.white))
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(SonyPalette.accentCyan)
+                    )
                 }
                 .buttonStyle(.plain)
             }
             .padding(14)
             .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color.white.opacity(0.11))
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(SonyPalette.panelFill.opacity(0.85))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(SonyPalette.panelStroke, lineWidth: 1)
+                    )
             )
 
             if loading {
                 Spacer()
                 ProgressView()
-                    .tint(.white)
+                    .tint(SonyPalette.accentCyan)
                 Text("Načítám skladby…")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.62))
+                    .font(.subheadline.monospaced())
+                    .foregroundStyle(.white.opacity(0.65))
                 Spacer()
             } else {
                 ScrollView {
@@ -641,10 +708,10 @@ private struct EntryDetailView: View {
                                 }
                             } label: {
                                 HStack(spacing: 14) {
-                                    Text("\(index + 1)")
-                                        .font(.subheadline.monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.48))
-                                        .frame(width: 26, alignment: .leading)
+                                    Text(String(format: "%02d", index + 1))
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(SonyPalette.accentCyan.opacity(0.8))
+                                        .frame(width: 28, alignment: .leading)
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(track.name)
@@ -655,7 +722,7 @@ private struct EntryDetailView: View {
                                         if !track.artistSummary.isEmpty {
                                             Text(track.artistSummary)
                                                 .font(.caption)
-                                                .foregroundStyle(.white.opacity(0.60))
+                                                .foregroundStyle(.white.opacity(0.62))
                                                 .lineLimit(1)
                                         }
                                     }
@@ -665,14 +732,18 @@ private struct EntryDetailView: View {
                                     if let ms = track.duration_ms {
                                         Text(formatDuration(ms: ms))
                                             .font(.subheadline.monospacedDigit())
-                                            .foregroundStyle(.white.opacity(0.55))
+                                            .foregroundStyle(.white.opacity(0.58))
                                     }
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 12)
                                 .background(
                                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(Color.white.opacity(0.08))
+                                        .fill(SonyPalette.panelFill.opacity(0.72))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .stroke(SonyPalette.panelStroke.opacity(0.7), lineWidth: 1)
+                                        )
                                 )
                             }
                             .buttonStyle(.plain)
@@ -719,23 +790,27 @@ private struct SquircleCoverView: View {
                 fallback
             default:
                 ZStack {
-                    Color.white.opacity(0.08)
+                    SonyPalette.panelFill
                     ProgressView()
-                        .tint(.white.opacity(0.75))
+                        .tint(SonyPalette.accentCyan)
                 }
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 10)
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(SonyPalette.panelStroke, lineWidth: 1.2)
+        )
+        .shadow(color: SonyPalette.accentGlow.opacity(0.28), radius: 20, x: 0, y: 10)
     }
 
     private var fallback: some View {
         ZStack {
-            Color.white.opacity(0.10)
+            SonyPalette.panelFill
             Image(systemName: fallbackSymbol)
                 .font(.system(size: max(size * 0.28, 18), weight: .medium))
-                .foregroundStyle(.white.opacity(0.6))
+                .foregroundStyle(SonyPalette.accentCyan.opacity(0.75))
         }
     }
 }

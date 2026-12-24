@@ -126,10 +126,14 @@ private final class CarWeatherTracker: ObservableObject {
             lastFetchDate = .now
         } catch {
             let nsError = error as NSError
-            let detail = nsError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            statusText = detail.isEmpty
-                ? "Chyba WeatherKit (\(nsError.domain) \(nsError.code))"
-                : "\(detail) (\(nsError.domain) \(nsError.code))"
+            if nsError.domain.contains("WeatherDaemon") || nsError.domain.contains("WDSJWT") {
+                statusText = "Chybí oprávnění WeatherKit pro tento App ID (JWT error \(nsError.code))"
+            } else {
+                let detail = nsError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                statusText = detail.isEmpty
+                    ? "Chyba WeatherKit (\(nsError.domain) \(nsError.code))"
+                    : "\(detail) (\(nsError.domain) \(nsError.code))"
+            }
         }
     }
 }
@@ -568,11 +572,12 @@ private struct FullMapModeView: View {
             CarNavigationMapPane(
                 userCoordinate: userCoordinate,
                 locationStatusMessage: locationStatusMessage,
-                onRequestLocation: onRequestLocation
+                onRequestLocation: onRequestLocation,
+                fullScreenLayout: true
             )
-            .padding(.horizontal, 16)
-            .padding(.top, 54)
-            .padding(.bottom, 86)
+            .padding(.horizontal, 14)
+            .padding(.top, 52)
+            .padding(.bottom, 76)
 
             TopBarView(
                 title: "Full map mode",
@@ -587,8 +592,8 @@ private struct FullMapModeView: View {
             HStack(spacing: 14) {
                 SquircleCoverView(
                     url: spotify.playback?.item?.album?.images?.first?.url,
-                    size: 46,
-                    cornerRadius: 12,
+                    size: 44,
+                    cornerRadius: 11,
                     fallbackSymbol: "music.note"
                 )
 
@@ -641,14 +646,14 @@ private struct FullMapModeView: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color.black.opacity(0.72))
+                    .fill(Color.black.opacity(0.75))
                     .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
             )
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
         }
     }
 }
@@ -893,6 +898,7 @@ private struct CarNavigationMapPane: View {
     let userCoordinate: CLLocationCoordinate2D?
     let locationStatusMessage: String?
     let onRequestLocation: () -> Void
+    var fullScreenLayout: Bool = false
 
     @State private var cameraPosition: MapCameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
     @State private var destinationQuery = ""
@@ -918,7 +924,7 @@ private struct CarNavigationMapPane: View {
             .mapControls {
                 MapCompass()
             }
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: fullScreenLayout ? .bottomTrailing : .topTrailing) {
                 Button {
                     onRequestLocation()
                     cameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
@@ -999,6 +1005,7 @@ private struct CarNavigationMapPane: View {
                     .buttonStyle(.plain)
                 }
             }
+            .frame(maxWidth: fullScreenLayout ? 460 : .infinity)
             .padding(10)
         }
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))

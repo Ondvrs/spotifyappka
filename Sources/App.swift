@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import CoreLocation
+import WeatherKit
 
 private enum LibraryEntry: Identifiable {
     case playlist(Playlist)
@@ -48,6 +49,7 @@ private enum LibraryEntry: Identifiable {
 
 private enum ActiveScreen {
     case player
+    case widget
     case menu
     case detail(LibraryEntry)
 }
@@ -76,6 +78,57 @@ private enum SplitRatioPreset: String, CaseIterable {
 
 private enum SpotifyGreen {
     static let highlight = Color(red: 0.11, green: 0.73, blue: 0.33)
+}
+
+private struct WeatherSnapshot {
+    let temperatureText: String
+    let symbolName: String
+    let conditionText: String
+}
+
+@MainActor
+private final class CarWeatherTracker: ObservableObject {
+    @Published var snapshot: WeatherSnapshot?
+    @Published var statusText: String = "Čekám na polohu…"
+
+    private var lastFetchedCoordinate: CLLocationCoordinate2D?
+    private var lastFetchDate: Date?
+
+    func updateWeather(for coordinate: CLLocationCoordinate2D?, force: Bool = false) async {
+        guard let coordinate else {
+            statusText = "Poloha zatím není k dispozici"
+            return
+        }
+
+        if !force, let lastDate = lastFetchDate, let lastCoord = lastFetchedCoordinate {
+            let elapsed = Date.now.timeIntervalSince(lastDate)
+            let movedMeters = CLLocation(latitude: lastCoord.latitude, longitude: lastCoord.longitude)
+                .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
+            if elapsed < 300 && movedMeters < 1500 {
+                return
+            }
+        }
+
+        statusText = "Načítám počasí…"
+        do {
+            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            let weather = try await WeatherService.shared.weather(for: location)
+            let tempC = Int(round(weather.currentWeather.temperature.converted(to: .celsius).value))
+            let condition = weather.currentWeather.condition.description
+            snapshot = WeatherSnapshot(
+                temperatureText: "\(tempC)°C",
+                symbolName: weather.currentWeather.symbolName,
+                conditionText: condition
+            )
+            statusText = ""
+            lastFetchedCoordinate = coordinate
+            lastFetchDate = .now
+        } catch {
+            if snapshot == nil {
+                statusText = "Počasí nedostupné"
+            }
+        }
+    }
 }
 
 @MainActor
@@ -284,6 +337,7 @@ private struct MainShellView: View {
     @EnvironmentObject private var spotify: Spotify
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var locationTracker = CarLocationTracker()
+    @StateObject private var weatherTracker = CarWeatherTracker()
 
     @State private var screen: ActiveScreen = .player
     @State private var isLoadingInitial = true
@@ -315,6 +369,17 @@ private struct MainShellView: View {
                             lastSyncDate = .now
                         }
                     )
+                case .widget:
+                    WidgetDashboardView(
+                        userCoordinate: locationTracker.userCoordinate,
+                        weatherSnapshot: weatherTracker.snapshot,
+                        weatherStatus: weatherTracker.statusText,
+                        onBack: { screen = .player },
+                        onRefreshWeather: {
+                            locationTracker.requestOrRefreshLocation()
+                            await weatherTracker.updateWeather(for: locationTracker.userCoordinate, force: true)
+                        }
+                    )
                 case .menu:
                     CombinedLibraryMenuView(
                         onBack: { screen = .player },
@@ -329,6 +394,21 @@ private struct MainShellView: View {
         .overlay(alignment: .topTrailing) {
             if case .player = screen {
                 HStack(spacing: 8) {
+                    Button {
+                        screen = .widget
+                        Task {
+                            await weatherTracker.updateWeather(for: locationTracker.userCoordinate)
+                        }
+                    } label: {
+                        Image(systemName: "square.grid.2x2.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.black.opacity(0.5)))
+                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
                     if splitEnabled {
                         Button {
                             mapOnLeft.toggle()
@@ -390,6 +470,9 @@ private struct MainShellView: View {
         .onAppear {
             locationTracker.requestOrRefreshLocation()
         }
+        .task(id: locationTracker.userCoordinate.map { "\($0.latitude),\($0.longitude)" }) {
+            await weatherTracker.updateWeather(for: locationTracker.userCoordinate)
+        }
         .task {
             isLoadingInitial = true
             spotify.openSpotifyApp(onlyOnce: true)
@@ -403,6 +486,7 @@ private struct MainShellView: View {
                 Task {
                     await spotify.refresh()
                     syncProgressFromPlayback()
+                    await weatherTracker.updateWeather(for: locationTracker.userCoordinate)
                 }
             }
         }
@@ -447,6 +531,185 @@ private struct MainShellView: View {
         let elapsedMs = Date.now.timeIntervalSince(lastSyncDate) * 1000
         let total = Double(spotify.playback?.item?.duration_ms ?? Int.max)
         return min(max(base + elapsedMs, 0), total)
+    }
+}
+
+private struct WidgetDashboardView: View {
+    @EnvironmentObject private var spotify: Spotify
+    let userCoordinate: CLLocationCoordinate2D?
+    let weatherSnapshot: WeatherSnapshot?
+    let weatherStatus: String
+    let onBack: () -> Void
+    let onRefreshWeather: () async -> Void
+
+    @State private var now: Date = .now
+
+    private static let timeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "cs_CZ")
+        df.dateFormat = "HH:mm"
+        return df
+    }()
+
+    private static let weekdayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "cs_CZ")
+        df.dateFormat = "EEEE"
+        return df
+    }()
+
+    private static let dateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "cs_CZ")
+        df.dateFormat = "d. MMMM yyyy"
+        return df
+    }()
+
+    private var weekdayText: String {
+        let raw = Self.weekdayFormatter.string(from: now)
+        return raw.prefix(1).uppercased() + raw.dropFirst()
+    }
+
+    var body: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(weekdayText)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(SpotifyGreen.highlight)
+
+                Text(Self.timeFormatter.string(from: now))
+                    .font(.system(size: 64, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
+
+                Text(Self.dateFormatter.string(from: now))
+                    .font(.headline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.72))
+
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(22)
+            .background(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+                    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+            )
+
+            VStack(spacing: 16) {
+                HStack(alignment: .center, spacing: 16) {
+                    if let weatherSnapshot {
+                        Image(systemName: weatherSnapshot.symbolName)
+                            .symbolRenderingMode(.multicolor)
+                            .font(.system(size: 40, weight: .medium))
+                            .frame(width: 52, height: 52)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(weatherSnapshot.temperatureText)
+                                .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.white)
+
+                            Text(weatherSnapshot.conditionText)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.7))
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Image(systemName: "cloud.sun.fill")
+                            .symbolRenderingMode(.multicolor)
+                            .font(.system(size: 36, weight: .medium))
+                            .frame(width: 48, height: 48)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("--°C")
+                                .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.white)
+
+                            Text(weatherStatus)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(20)
+                .background(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                )
+
+                HStack(spacing: 14) {
+                    SquircleCoverView(
+                        url: spotify.playback?.item?.album?.images?.first?.url,
+                        size: 58,
+                        cornerRadius: 15,
+                        fallbackSymbol: "music.note"
+                    )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(spotify.playback?.item?.name ?? "Nic nehraje")
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+
+                        Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    let isPlaying = spotify.playback?.is_playing == true
+                    Button {
+                        Task {
+                            await spotify.send(isPlaying ? "pause" : "play", "PUT")
+                        }
+                    } label: {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 48, height: 48)
+                            .background(Circle().fill(Color.white))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(18)
+                .background(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 16)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            TopBarView(
+                title: "Widget mode",
+                showBack: true,
+                onBack: onBack,
+                trailingSystemImage: "arrow.clockwise",
+                onTrailing: {
+                    Task {
+                        await onRefreshWeather()
+                    }
+                }
+            )
+        }
+        .task {
+            while !Task.isCancelled {
+                now = .now
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 }
 

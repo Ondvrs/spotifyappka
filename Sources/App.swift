@@ -50,6 +50,7 @@ private enum LibraryEntry: Identifiable {
 private enum ActiveScreen {
     case player
     case widget
+    case fullMap
     case menu
     case detail(LibraryEntry)
 }
@@ -124,9 +125,11 @@ private final class CarWeatherTracker: ObservableObject {
             lastFetchedCoordinate = coordinate
             lastFetchDate = .now
         } catch {
-            if snapshot == nil {
-                statusText = "Počasí nedostupné"
-            }
+            let nsError = error as NSError
+            let detail = nsError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            statusText = detail.isEmpty
+                ? "Chyba WeatherKit (\(nsError.domain) \(nsError.code))"
+                : "\(detail) (\(nsError.domain) \(nsError.code))"
         }
     }
 }
@@ -380,6 +383,13 @@ private struct MainShellView: View {
                             await weatherTracker.updateWeather(for: locationTracker.userCoordinate, force: true)
                         }
                     )
+                case .fullMap:
+                    FullMapModeView(
+                        userCoordinate: locationTracker.userCoordinate,
+                        locationStatusMessage: locationTracker.statusMessage,
+                        onRequestLocation: { locationTracker.requestOrRefreshLocation() },
+                        onBack: { screen = .player }
+                    )
                 case .menu:
                     CombinedLibraryMenuView(
                         onBack: { screen = .player },
@@ -394,6 +404,18 @@ private struct MainShellView: View {
         .overlay(alignment: .topTrailing) {
             if case .player = screen {
                 HStack(spacing: 8) {
+                    Button {
+                        screen = .fullMap
+                    } label: {
+                        Image(systemName: "map.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.black.opacity(0.5)))
+                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
                     Button {
                         screen = .widget
                         Task {
@@ -534,6 +556,103 @@ private struct MainShellView: View {
     }
 }
 
+private struct FullMapModeView: View {
+    @EnvironmentObject private var spotify: Spotify
+    let userCoordinate: CLLocationCoordinate2D?
+    let locationStatusMessage: String?
+    let onRequestLocation: () -> Void
+    let onBack: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            CarNavigationMapPane(
+                userCoordinate: userCoordinate,
+                locationStatusMessage: locationStatusMessage,
+                onRequestLocation: onRequestLocation
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 54)
+            .padding(.bottom, 86)
+
+            TopBarView(
+                title: "Full map mode",
+                showBack: true,
+                onBack: onBack,
+                trailingSystemImage: nil,
+                onTrailing: nil
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 14) {
+                SquircleCoverView(
+                    url: spotify.playback?.item?.album?.images?.first?.url,
+                    size: 46,
+                    cornerRadius: 12,
+                    fallbackSymbol: "music.note"
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(spotify.playback?.item?.name ?? "Nic nehraje")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    Task { await spotify.send("previous", "POST") }
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(Color.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+
+                let isPlaying = spotify.playback?.is_playing == true
+                Button {
+                    Task { await spotify.send(isPlaying ? "pause" : "play", "PUT") }
+                } label: {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Color.white))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Task { await spotify.send("next", "POST") }
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(Color.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color.black.opacity(0.72))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+        }
+    }
+}
+
 private struct WidgetDashboardView: View {
     @EnvironmentObject private var spotify: Spotify
     let userCoordinate: CLLocationCoordinate2D?
@@ -628,8 +747,8 @@ private struct WidgetDashboardView: View {
 
                             Text(weatherStatus)
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.65))
-                                .lineLimit(1)
+                                .foregroundStyle(.white.opacity(0.72))
+                                .lineLimit(3)
                         }
                     }
 

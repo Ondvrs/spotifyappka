@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import CoreLocation
+import UIKit
 
 private enum LibraryEntry: Identifiable {
     case playlist(Playlist)
@@ -50,8 +51,30 @@ private enum ActiveScreen {
     case player
     case widget
     case fullMap
+    case settings
     case menu
     case detail(LibraryEntry)
+}
+
+private enum PlaybackControlMode: String, CaseIterable {
+    case apiOnly = "api"
+    case wakeThenAPI = "wake_api"
+
+    var title: String {
+        switch self {
+        case .apiOnly: return "Pouze Spotify API"
+        case .wakeThenAPI: return "Probudit Spotify + API"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .apiOnly:
+            return "Posílá příkazy přímo přes Web API a Spotify otevírá až při výpadku."
+        case .wakeThenAPI:
+            return "Před příkazem zkusí otevřít Spotify aplikaci, aby se předešlo uspání."
+        }
+    }
 }
 
 private enum SplitRatioPreset: String, CaseIterable {
@@ -394,6 +417,8 @@ private struct MainShellView: View {
     @StateObject private var locationTracker = CarLocationTracker()
     @StateObject private var weatherTracker = CarWeatherTracker()
 
+    @AppStorage("cruisify.playback_control_mode") private var controlModeRaw: String = PlaybackControlMode.apiOnly.rawValue
+
     @State private var screen: ActiveScreen = .player
     @State private var isLoadingInitial = true
     @State private var displayProgressMs: Double = 0
@@ -402,6 +427,18 @@ private struct MainShellView: View {
     @State private var splitEnabled = true
     @State private var mapOnLeft = true
     @State private var splitRatio: SplitRatioPreset = .mapLarger
+
+    private var controlMode: PlaybackControlMode {
+        PlaybackControlMode(rawValue: controlModeRaw) ?? .apiOnly
+    }
+
+    private func triggerPlaybackAction(_ action: String, _ method: String, context: String? = nil) async {
+        if controlMode == .wakeThenAPI {
+            spotify.openSpotifyApp()
+            try? await Task.sleep(for: .milliseconds(350))
+        }
+        await spotify.send(action, method, context: context)
+    }
 
     var body: some View {
         ZStack {
@@ -422,6 +459,9 @@ private struct MainShellView: View {
                         onSeekCompleted: { targetMs in
                             displayProgressMs = targetMs
                             lastSyncDate = .now
+                        },
+                        onPlaybackAction: { action, method in
+                            await triggerPlaybackAction(action, method)
                         }
                     )
                 case .widget:
@@ -433,6 +473,9 @@ private struct MainShellView: View {
                         onRefreshWeather: {
                             locationTracker.requestOrRefreshLocation()
                             await weatherTracker.updateWeather(for: locationTracker.userCoordinate, force: true)
+                        },
+                        onTogglePlayPause: { isPlaying in
+                            await triggerPlaybackAction(isPlaying ? "pause" : "play", "PUT")
                         }
                     )
                 case .fullMap:
@@ -440,6 +483,14 @@ private struct MainShellView: View {
                         userCoordinate: locationTracker.userCoordinate,
                         locationStatusMessage: locationTracker.statusMessage,
                         onRequestLocation: { locationTracker.requestOrRefreshLocation() },
+                        onBack: { screen = .player },
+                        onPlaybackAction: { action, method in
+                            await triggerPlaybackAction(action, method)
+                        }
+                    )
+                case .settings:
+                    SettingsModeView(
+                        selectedModeRaw: $controlModeRaw,
                         onBack: { screen = .player }
                     )
                 case .menu:
@@ -456,6 +507,18 @@ private struct MainShellView: View {
         .overlay(alignment: .topTrailing) {
             if case .player = screen {
                 HStack(spacing: 8) {
+                    Button {
+                        screen = .settings
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.black.opacity(0.5)))
+                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
                     Button {
                         screen = .fullMap
                     } label: {
@@ -608,12 +671,117 @@ private struct MainShellView: View {
     }
 }
 
+private struct SettingsModeView: View {
+    @EnvironmentObject private var spotify: Spotify
+    @Binding var selectedModeRaw: String
+    let onBack: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Ovládání skladeb")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+
+                    Text("Na iOS nelze poslat systémové multimediální tlačítko do cizí aplikace; ovládání jde přes Spotify Web API. Můžeš ale zvolit, zda se má před příkazem zkusit probudit Spotify.")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.68))
+
+                    ForEach(PlaybackControlMode.allCases, id: \.rawValue) { mode in
+                        let isSelected = selectedModeRaw == mode.rawValue
+                        Button {
+                            selectedModeRaw = mode.rawValue
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(mode.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                    Text(mode.description)
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.65))
+                                        .multilineTextAlignment(.leading)
+                                }
+
+                                Spacer()
+
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(isSelected ? SpotifyGreen.highlight : .white.opacity(0.45))
+                            }
+                            .padding(14)
+                            .background(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(Color.white.opacity(isSelected ? 0.14 : 0.08))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .stroke(isSelected ? SpotifyGreen.highlight.opacity(0.55) : Color.white.opacity(0.12), lineWidth: 1)
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(18)
+                .background(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                )
+
+                HStack(spacing: 12) {
+                    Button {
+                        spotify.openSpotifyApp()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.up.forward.app.fill")
+                            Text("Otevřít Spotify")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(Color.white))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(role: .destructive) {
+                        spotify.logout()
+                    } label: {
+                        Text("Odhlásit")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Capsule().fill(Color.red.opacity(0.35)))
+                            .overlay(Capsule().stroke(Color.red.opacity(0.6), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            TopBarView(
+                title: "Nastavení",
+                showBack: true,
+                onBack: onBack,
+                trailingSystemImage: nil,
+                onTrailing: nil
+            )
+        }
+    }
+}
+
 private struct FullMapModeView: View {
     @EnvironmentObject private var spotify: Spotify
     let userCoordinate: CLLocationCoordinate2D?
     let locationStatusMessage: String?
     let onRequestLocation: () -> Void
     let onBack: () -> Void
+    let onPlaybackAction: (String, String) async -> Void
 
     var body: some View {
         ZStack {
@@ -660,7 +828,7 @@ private struct FullMapModeView: View {
                     Spacer(minLength: 8)
 
                     Button {
-                        Task { await spotify.send("previous", "POST") }
+                        Task { await onPlaybackAction("previous", "POST") }
                     } label: {
                         Image(systemName: "backward.fill")
                             .font(.system(size: 16, weight: .semibold))
@@ -672,7 +840,7 @@ private struct FullMapModeView: View {
 
                     let isPlaying = spotify.playback?.is_playing == true
                     Button {
-                        Task { await spotify.send(isPlaying ? "pause" : "play", "PUT") }
+                        Task { await onPlaybackAction(isPlaying ? "pause" : "play", "PUT") }
                     } label: {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 18, weight: .bold))
@@ -683,7 +851,7 @@ private struct FullMapModeView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        Task { await spotify.send("next", "POST") }
+                        Task { await onPlaybackAction("next", "POST") }
                     } label: {
                         Image(systemName: "forward.fill")
                             .font(.system(size: 16, weight: .semibold))
@@ -697,11 +865,11 @@ private struct FullMapModeView: View {
                 .padding(.vertical, 8)
                 .background(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color.black.opacity(0.82))
+                        .fill(Color.black.opacity(0.84))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
                 )
                 .padding(.horizontal, 14)
-                .padding(.bottom, 6)
+                .padding(.bottom, 10)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -715,6 +883,7 @@ private struct WidgetDashboardView: View {
     let weatherStatus: String
     let onBack: () -> Void
     let onRefreshWeather: () async -> Void
+    let onTogglePlayPause: (Bool) async -> Void
 
     @State private var now: Date = .now
 
@@ -842,7 +1011,7 @@ private struct WidgetDashboardView: View {
                     let isPlaying = spotify.playback?.is_playing == true
                     Button {
                         Task {
-                            await spotify.send(isPlaying ? "pause" : "play", "PUT")
+                            await onTogglePlayPause(isPlaying)
                         }
                     } label: {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
@@ -993,12 +1162,12 @@ private struct CarNavigationMapPane: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 42, height: 42)
-                        .background(Circle().fill(Color.black.opacity(0.72)))
+                        .background(Circle().fill(Color.black.opacity(0.75)))
                         .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .padding(.horizontal, 14)
-                .padding(.bottom, fullScreenLayout ? 132 : 10)
+                .padding(.bottom, fullScreenLayout ? 156 : 10)
                 .padding(.top, fullScreenLayout ? 0 : 10)
             }
 
@@ -1050,7 +1219,7 @@ private struct CarNavigationMapPane: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.82)))
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.84)))
 
                 if let info = routeStatus ?? (userCoordinate == nil ? locationStatusMessage : nil) {
                     Button {
@@ -1069,7 +1238,7 @@ private struct CarNavigationMapPane: View {
             }
             .frame(maxWidth: fullScreenLayout ? 460 : .infinity)
             .padding(.horizontal, 14)
-            .padding(.bottom, fullBleedBackground ? 78 : 10)
+            .padding(.bottom, fullBleedBackground ? 102 : 10)
         }
         .clipShape(paneShape)
         .overlay {
@@ -1166,6 +1335,7 @@ private struct PlayerWorkspaceView: View {
     let locationStatusMessage: String?
     let onRequestLocation: () -> Void
     let onSeekCompleted: (Double) -> Void
+    let onPlaybackAction: (String, String) async -> Void
 
     var body: some View {
         Group {
@@ -1197,7 +1367,8 @@ private struct PlayerWorkspaceView: View {
                                 progressMs: progressMs,
                                 availableWidth: secondWidth,
                                 compact: true,
-                                onSeekCompleted: onSeekCompleted
+                                onSeekCompleted: onSeekCompleted,
+                                onPlaybackAction: onPlaybackAction
                             )
                             .frame(width: secondWidth)
                             .clipped()
@@ -1206,7 +1377,8 @@ private struct PlayerWorkspaceView: View {
                                 progressMs: progressMs,
                                 availableWidth: firstWidth,
                                 compact: true,
-                                onSeekCompleted: onSeekCompleted
+                                onSeekCompleted: onSeekCompleted,
+                                onPlaybackAction: onPlaybackAction
                             )
                             .frame(width: firstWidth)
                             .clipped()
@@ -1230,7 +1402,8 @@ private struct PlayerWorkspaceView: View {
                         progressMs: progressMs,
                         availableWidth: max(proxy.size.width - 48, 240),
                         compact: false,
-                        onSeekCompleted: onSeekCompleted
+                        onSeekCompleted: onSeekCompleted,
+                        onPlaybackAction: onPlaybackAction
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 24)
@@ -1273,6 +1446,7 @@ private struct PlayerControlsPane: View {
     let availableWidth: CGFloat
     let compact: Bool
     let onSeekCompleted: (Double) -> Void
+    let onPlaybackAction: (String, String) async -> Void
 
     @State private var optimisticPlaying: Bool?
     @State private var isDraggingProgress = false
@@ -1440,7 +1614,7 @@ private struct PlayerControlsPane: View {
 
                 HStack(spacing: compact ? 14 : 22) {
                     Button {
-                        Task { await spotify.send("previous", "POST") }
+                        Task { await onPlaybackAction("previous", "POST") }
                     } label: {
                         Image(systemName: "backward.fill")
                             .font(.system(size: compact ? 18 : 22, weight: .semibold))
@@ -1453,7 +1627,7 @@ private struct PlayerControlsPane: View {
                     Button {
                         let targetPlaying = !effectivePlaying
                         optimisticPlaying = targetPlaying
-                        Task { await spotify.send(targetPlaying ? "play" : "pause", "PUT") }
+                        Task { await onPlaybackAction(targetPlaying ? "play" : "pause", "PUT") }
                     } label: {
                         Image(systemName: effectivePlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: compact ? 22 : 27, weight: .bold))
@@ -1464,7 +1638,7 @@ private struct PlayerControlsPane: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        Task { await spotify.send("next", "POST") }
+                        Task { await onPlaybackAction("next", "POST") }
                     } label: {
                         Image(systemName: "forward.fill")
                             .font(.system(size: compact ? 18 : 22, weight: .semibold))

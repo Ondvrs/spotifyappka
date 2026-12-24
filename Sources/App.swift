@@ -1,7 +1,6 @@
 import SwiftUI
 import MapKit
 import CoreLocation
-import UIKit
 
 private enum LibraryEntry: Identifiable {
     case playlist(Playlist)
@@ -51,7 +50,6 @@ private enum ActiveScreen {
     case player
     case widget
     case fullMap
-    case call
     case menu
     case detail(LibraryEntry)
 }
@@ -444,8 +442,6 @@ private struct MainShellView: View {
                         onRequestLocation: { locationTracker.requestOrRefreshLocation() },
                         onBack: { screen = .player }
                     )
-                case .call:
-                    CallModeView(onBack: { screen = .player })
                 case .menu:
                     CombinedLibraryMenuView(
                         onBack: { screen = .player },
@@ -460,18 +456,6 @@ private struct MainShellView: View {
         .overlay(alignment: .topTrailing) {
             if case .player = screen {
                 HStack(spacing: 8) {
-                    Button {
-                        screen = .call
-                    } label: {
-                        Image(systemName: "phone.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(Color.black.opacity(0.5)))
-                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-
                     Button {
                         screen = .fullMap
                     } label: {
@@ -624,186 +608,6 @@ private struct MainShellView: View {
     }
 }
 
-private struct CallModeView: View {
-    @EnvironmentObject private var spotify: Spotify
-    let onBack: () -> Void
-
-    @State private var phoneNumber = ""
-    @State private var callStatus: String?
-
-    private let rows: [[(digit: String, letters: String)]] = [
-        [("1", ""), ("2", "ABC"), ("3", "DEF")],
-        [("4", "GHI"), ("5", "JKL"), ("6", "MNO")],
-        [("7", "PQRS"), ("8", "TUV"), ("9", "WXYZ")],
-        [("*", ""), ("0", "+"), ("#", "")]
-    ]
-
-    var body: some View {
-        HStack(spacing: 18) {
-            VStack(spacing: 14) {
-                VStack(spacing: 6) {
-                    HStack {
-                        Text(phoneNumber.isEmpty ? "Zadej číslo" : phoneNumber)
-                            .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(phoneNumber.isEmpty ? .white.opacity(0.45) : .white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.65)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                        if !phoneNumber.isEmpty {
-                            Button {
-                                phoneNumber.removeLast()
-                                callStatus = nil
-                            } label: {
-                                Image(systemName: "delete.left.fill")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.85))
-                                    .frame(width: 44, height: 44)
-                                    .background(Circle().fill(Color.white.opacity(0.12)))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    if let callStatus {
-                        Text(callStatus)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.72))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(18)
-                .background(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.white.opacity(0.08))
-                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
-                )
-
-                HStack(spacing: 14) {
-                    SquircleCoverView(
-                        url: spotify.playback?.item?.album?.images?.first?.url,
-                        size: 52,
-                        cornerRadius: 13,
-                        fallbackSymbol: "music.note"
-                    )
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(spotify.playback?.item?.name ?? "Nic nehraje")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-
-                        Text(spotify.playback?.item?.artists?.map(\.name).joined(separator: ", ") ?? "Cruisify")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.65))
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    let isPlaying = spotify.playback?.is_playing == true
-                    Button {
-                        Task { await spotify.send(isPlaying ? "pause" : "play", "PUT") }
-                    } label: {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(.black)
-                            .frame(width: 44, height: 44)
-                            .background(Circle().fill(Color.white))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.white.opacity(0.08))
-                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
-                )
-
-                Spacer(minLength: 0)
-
-                Button {
-                    placeCall()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "phone.fill")
-                            .font(.system(size: 18, weight: .bold))
-                        Text("Zavolat")
-                            .font(.headline.weight(.bold))
-                    }
-                    .foregroundStyle(.black)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 56)
-                    .background(Capsule().fill(SpotifyGreen.highlight))
-                }
-                .buttonStyle(.plain)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            VStack(spacing: 10) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    HStack(spacing: 10) {
-                        ForEach(row, id: \.digit) { key in
-                            Button {
-                                phoneNumber.append(key.digit)
-                                callStatus = nil
-                            } label: {
-                                VStack(spacing: 1) {
-                                    Text(key.digit)
-                                        .font(.system(size: 26, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(.white)
-                                    Text(key.letters)
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(.white.opacity(0.55))
-                                        .frame(height: 11)
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .fill(Color.white.opacity(0.09))
-                                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .frame(maxHeight: .infinity)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 14)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            TopBarView(
-                title: "Call mode",
-                showBack: true,
-                onBack: onBack,
-                trailingSystemImage: phoneNumber.isEmpty ? nil : "trash",
-                onTrailing: phoneNumber.isEmpty ? nil : {
-                    phoneNumber = ""
-                    callStatus = nil
-                }
-            )
-        }
-    }
-
-    private func placeCall() {
-        let cleaned = phoneNumber.filter { $0.isNumber || $0 == "+" || $0 == "*" || $0 == "#" }
-        guard !cleaned.isEmpty else {
-            callStatus = "Nejprve zadej telefonní číslo"
-            return
-        }
-        guard let url = URL(string: "tel://\(cleaned)"),
-              UIApplication.shared.canOpenURL(url) else {
-            callStatus = "Toto zařízení nepodporuje přímé volání"
-            return
-        }
-        callStatus = nil
-        UIApplication.shared.open(url, options: [:], completionHandler: nil)
-    }
-}
-
 private struct FullMapModeView: View {
     @EnvironmentObject private var spotify: Spotify
     let userCoordinate: CLLocationCoordinate2D?
@@ -893,7 +697,7 @@ private struct FullMapModeView: View {
                 .padding(.vertical, 8)
                 .background(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color.black.opacity(0.75))
+                        .fill(Color.black.opacity(0.82))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
                 )
                 .padding(.horizontal, 14)
@@ -1189,12 +993,12 @@ private struct CarNavigationMapPane: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 42, height: 42)
-                        .background(Circle().fill(Color.black.opacity(0.65)))
+                        .background(Circle().fill(Color.black.opacity(0.72)))
                         .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.bottom, fullScreenLayout ? 72 : 10)
+                .padding(.horizontal, 14)
+                .padding(.bottom, fullScreenLayout ? 132 : 10)
                 .padding(.top, fullScreenLayout ? 0 : 10)
             }
 
@@ -1215,7 +1019,7 @@ private struct CarNavigationMapPane: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.black.opacity(0.75)))
+                    .background(Capsule().fill(Color.black.opacity(0.78)))
                 }
 
                 HStack(spacing: 8) {
@@ -1246,7 +1050,7 @@ private struct CarNavigationMapPane: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.78)))
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.82)))
 
                 if let info = routeStatus ?? (userCoordinate == nil ? locationStatusMessage : nil) {
                     Button {
@@ -1258,14 +1062,14 @@ private struct CarNavigationMapPane: View {
                             .foregroundStyle(.white.opacity(0.9))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.black.opacity(0.68)))
+                            .background(Capsule().fill(Color.black.opacity(0.72)))
                     }
                     .buttonStyle(.plain)
                 }
             }
             .frame(maxWidth: fullScreenLayout ? 460 : .infinity)
-            .padding(.horizontal, 12)
-            .padding(.bottom, fullBleedBackground ? 70 : 10)
+            .padding(.horizontal, 14)
+            .padding(.bottom, fullBleedBackground ? 78 : 10)
         }
         .clipShape(paneShape)
         .overlay {

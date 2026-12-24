@@ -1,7 +1,6 @@
 import SwiftUI
 import MapKit
 import CoreLocation
-import WeatherKit
 
 private enum LibraryEntry: Identifiable {
     case playlist(Playlist)
@@ -87,6 +86,14 @@ private struct WeatherSnapshot {
     let conditionText: String
 }
 
+private struct OpenMeteoResponse: Decodable {
+    struct Current: Decodable {
+        let temperature_2m: Double
+        let weather_code: Int
+    }
+    let current: Current
+}
+
 @MainActor
 private final class CarWeatherTracker: ObservableObject {
     @Published var snapshot: WeatherSnapshot?
@@ -111,29 +118,66 @@ private final class CarWeatherTracker: ObservableObject {
         }
 
         statusText = "Načítám počasí…"
+
+        var comps = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
+        comps.queryItems = [
+            .init(name: "latitude", value: String(format: "%.4f", coordinate.latitude)),
+            .init(name: "longitude", value: String(format: "%.4f", coordinate.longitude)),
+            .init(name: "current", value: "temperature_2m,weather_code"),
+            .init(name: "timezone", value: "auto")
+        ]
+
+        guard let url = comps.url else {
+            statusText = "Chybná adresa API počasí"
+            return
+        }
+
         do {
-            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-            let weather = try await WeatherService.shared.weather(for: location)
-            let tempC = Int(round(weather.currentWeather.temperature.converted(to: .celsius).value))
-            let condition = weather.currentWeather.condition.description
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                statusText = "Chyba serveru počasí (\(code))"
+                return
+            }
+
+            let decoded = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
+            let tempC = Int(round(decoded.current.temperature_2m))
+            let mapped = Self.mapWeatherCode(decoded.current.weather_code)
+
             snapshot = WeatherSnapshot(
                 temperatureText: "\(tempC)°C",
-                symbolName: weather.currentWeather.symbolName,
-                conditionText: condition
+                symbolName: mapped.symbol,
+                conditionText: mapped.description
             )
             statusText = ""
             lastFetchedCoordinate = coordinate
             lastFetchDate = .now
         } catch {
-            let nsError = error as NSError
-            if nsError.domain.contains("WeatherDaemon") || nsError.domain.contains("WDSJWT") {
-                statusText = "Chybí oprávnění WeatherKit pro tento App ID (JWT error \(nsError.code))"
-            } else {
-                let detail = nsError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-                statusText = detail.isEmpty
-                    ? "Chyba WeatherKit (\(nsError.domain) \(nsError.code))"
-                    : "\(detail) (\(nsError.domain) \(nsError.code))"
-            }
+            let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            statusText = detail.isEmpty ? "Chyba načítání počasí" : detail
+        }
+    }
+
+    private static func mapWeatherCode(_ code: Int) -> (symbol: String, description: String) {
+        switch code {
+        case 0:
+            return ("sun.max.fill", "Jasno")
+        case 1, 2:
+            return ("cloud.sun.fill", "Polojasno")
+        case 3:
+            return ("cloud.fill", "Zataženo")
+        case 45, 48:
+            return ("cloud.fog.fill", "Mlha")
+        case 51, 53, 55, 56, 57:
+            return ("cloud.drizzle.fill", "Mrholení")
+        case 61, 63, 65, 66, 67, 80, 81, 82:
+            return ("cloud.rain.fill", "Déšť")
+        case 71, 73, 75, 77, 85, 86:
+            return ("cloud.snow.fill", "Sněžení")
+        case 95, 96, 99:
+            return ("cloud.bolt.rain.fill", "Bouřka")
+        default:
+            return ("cloud.sun.fill", "Proměnlivo")
         }
     }
 }
@@ -178,7 +222,9 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
             applyBackgroundConfigurationIfAuthorized()
-            statusMessage = "Hledám polohu…"
+            if userCoordinate == nil {
+                statusMessage = "Hledám polohu…"
+            }
             manager.startUpdatingLocation()
             manager.requestLocation()
         case .denied, .restricted:
@@ -194,7 +240,9 @@ private final class CarLocationTracker: NSObject, ObservableObject, CLLocationMa
             switch status {
             case .authorizedWhenInUse, .authorizedAlways:
                 self.applyBackgroundConfigurationIfAuthorized()
-                self.statusMessage = "Hledám polohu…"
+                if self.userCoordinate == nil {
+                    self.statusMessage = "Hledám polohu…"
+                }
                 self.manager.startUpdatingLocation()
                 self.manager.requestLocation()
             case .denied, .restricted:
@@ -568,17 +616,7 @@ private struct FullMapModeView: View {
     let onBack: () -> Void
 
     var body: some View {
-        ZStack(alignment: .top) {
-            CarNavigationMapPane(
-                userCoordinate: userCoordinate,
-                locationStatusMessage: locationStatusMessage,
-                onRequestLocation: onRequestLocation,
-                fullScreenLayout: true
-            )
-            .padding(.horizontal, 14)
-            .padding(.top, 52)
-            .padding(.bottom, 76)
-
+        VStack(spacing: 8) {
             TopBarView(
                 title: "Full map mode",
                 showBack: true,
@@ -586,9 +624,16 @@ private struct FullMapModeView: View {
                 trailingSystemImage: nil,
                 onTrailing: nil
             )
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+
+            CarNavigationMapPane(
+                userCoordinate: userCoordinate,
+                locationStatusMessage: locationStatusMessage,
+                onRequestLocation: onRequestLocation,
+                fullScreenLayout: true
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 14)
+
             HStack(spacing: 14) {
                 SquircleCoverView(
                     url: spotify.playback?.item?.album?.images?.first?.url,
@@ -655,6 +700,7 @@ private struct FullMapModeView: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 6)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -990,7 +1036,7 @@ private struct CarNavigationMapPane: View {
                 .padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.75)))
 
-                if let info = routeStatus ?? locationStatusMessage {
+                if let info = routeStatus ?? (userCoordinate == nil ? locationStatusMessage : nil) {
                     Button {
                         onRequestLocation()
                         cameraPosition = .userLocation(followsHeading: true, fallback: .automatic)

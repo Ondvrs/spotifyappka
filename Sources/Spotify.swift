@@ -252,6 +252,13 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
                 needsSpotifyWake = false
                 message = ""
             }
+        } catch let apiError as APIError where apiError.statusCode == 503 || apiError.statusCode == 504 {
+            try? await Task.sleep(for: .milliseconds(450))
+            if let retryData = try? await authedRequest(path: "v1/me/player", method: "GET"), !retryData.isEmpty {
+                playback = try? JSONDecoder().decode(Playback.self, from: retryData)
+                needsSpotifyWake = false
+                message = ""
+            }
         } catch {
             if !loggedIn { return }
             message = error.localizedDescription
@@ -328,7 +335,8 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             message = ""
             try? await Task.sleep(for: .milliseconds(300))
             await refresh()
-        } catch let apiError as APIError where apiError.statusCode == 404 {
+        } catch let apiError as APIError where apiError.statusCode == 404 || apiError.statusCode == 503 || apiError.statusCode == 504 {
+            try? await Task.sleep(for: .milliseconds(400))
             if let deviceID = await firstDeviceID() {
                 do {
                     _ = try await authedRequest(path: "v1/me/player/shuffle?state=\(shuffle ? "true" : "false")&device_id=\(deviceID)", method: "PUT")
@@ -337,13 +345,19 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
                     message = ""
                     try? await Task.sleep(for: .milliseconds(300))
                     await refresh()
+                    return
                 } catch {
-                    needsSpotifyWake = true
-                    message = "Spotify je uspané – probuď ho tlačítkem."
+                    // Pokračuj na další pokus níže
                 }
+            }
+            if let _ = try? await authedRequest(path: "v1/me/player/play", method: "PUT", body: body) {
+                needsSpotifyWake = false
+                message = ""
+                try? await Task.sleep(for: .milliseconds(300))
+                await refresh()
             } else {
                 needsSpotifyWake = true
-                message = "Spotify neběží – otevři ho na telefonu."
+                message = "Spotify nereaguje (503/504/404) – probuď ho tlačítkem."
             }
         } catch {
             message = error.localizedDescription
@@ -363,22 +377,26 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             message = ""
             try? await Task.sleep(for: .milliseconds(300))
             await refresh()
-        } catch let apiError as APIError where apiError.statusCode == 404 {
+        } catch let apiError as APIError where apiError.statusCode == 404 || apiError.statusCode == 503 || apiError.statusCode == 504 {
+            try? await Task.sleep(for: .milliseconds(400))
             if let deviceID = await firstDeviceID() {
                 let separator = action.contains("?") ? "&" : "?"
-                do {
-                    _ = try await authedRequest(path: "v1/me/player/\(action)\(separator)device_id=\(deviceID)", method: method, body: body)
+                if let _ = try? await authedRequest(path: "v1/me/player/\(action)\(separator)device_id=\(deviceID)", method: method, body: body) {
                     needsSpotifyWake = false
                     message = ""
                     try? await Task.sleep(for: .milliseconds(300))
                     await refresh()
-                } catch {
-                    needsSpotifyWake = true
-                    message = "Spotify je uspané – probuď ho tlačítkem."
+                    return
                 }
+            }
+            if let _ = try? await authedRequest(path: "v1/me/player/\(action)", method: method, body: body) {
+                needsSpotifyWake = false
+                message = ""
+                try? await Task.sleep(for: .milliseconds(300))
+                await refresh()
             } else {
                 needsSpotifyWake = true
-                message = "Spotify neběží – otevři ho na telefonu."
+                message = "Spotify nereaguje (503/504/404) – probuď ho tlačítkem."
             }
         } catch {
             message = error.localizedDescription

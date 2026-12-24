@@ -282,6 +282,7 @@ private struct AppleBackdropView: View {
 
 private struct MainShellView: View {
     @EnvironmentObject private var spotify: Spotify
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var locationTracker = CarLocationTracker()
 
     @State private var screen: ActiveScreen = .player
@@ -391,10 +392,19 @@ private struct MainShellView: View {
         }
         .task {
             isLoadingInitial = true
+            spotify.openSpotifyApp(onlyOnce: true)
             await spotify.refresh()
             syncProgressFromPlayback()
             await spotify.loadLibrary()
             isLoadingInitial = false
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active, spotify.loggedIn {
+                Task {
+                    await spotify.refresh()
+                    syncProgressFromPlayback()
+                }
+            }
         }
         .onChange(of: spotify.playback?.progress_ms) { _, _ in syncProgressFromPlayback() }
         .onChange(of: spotify.playback?.is_playing) { _, _ in syncProgressFromPlayback() }
@@ -776,12 +786,29 @@ private struct PlayerWorkspaceView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !spotify.message.isEmpty {
-                Text(spotify.message)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(1)
-                    .padding(.bottom, 6)
+            if !spotify.message.isEmpty || spotify.needsSpotifyWake {
+                HStack(spacing: 10) {
+                    if !spotify.message.isEmpty {
+                        Text(spotify.message)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                    if spotify.needsSpotifyWake {
+                        Button {
+                            spotify.openSpotifyApp()
+                        } label: {
+                            Text("Otevřít Spotify")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(Color.white))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.bottom, 6)
             }
         }
     }

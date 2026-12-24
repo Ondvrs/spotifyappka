@@ -24,6 +24,8 @@ targets:
           - CFBundleURLName: cz.ondra.carplayer
             CFBundleURLSchemes:
               - cz.ondra.carplayer
+        LSApplicationQueriesSchemes:
+          - spotify
         NSLocationWhenInUseUsageDescription: "CarPlayer používá polohu pro zobrazení aktuální polohy a výpočet trasy během jízdy."
         NSLocationAlwaysAndWhenInUseUsageDescription: "CarPlayer používá polohu průběžně během jízdy pro sledování polohy na mapě."
         UIBackgroundModes:

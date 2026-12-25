@@ -1,7 +1,7 @@
 import SwiftUI
 import MapKit
 import CoreLocation
-import UIKit
+import AVFoundation
 
 private enum LibraryEntry: Identifiable {
     case playlist(Playlist)
@@ -17,9 +17,11 @@ private enum LibraryEntry: Identifiable {
     var title: String {
         switch self {
         case .playlist(let p): return p.name
-        case .album(let a): return a.name
+        case .album(let a): return a.artistSummary.isEmpty ? "Playlist" : pTitle(a)
         }
     }
+
+    private func pTitle(_ a: AlbumInfo) -> String { a.name }
 
     var subtitle: String {
         switch self {
@@ -115,6 +117,43 @@ private struct OpenMeteoResponse: Decodable {
         let weather_code: Int
     }
     let current: Current
+}
+
+@MainActor
+private final class CarVoiceGuide {
+    private let synthesizer = AVSpeechSynthesizer()
+    private var lastSpokenText = ""
+    private var lastSpokenDate: Date?
+
+    func speak(_ text: String, muted: Bool, force: Bool = false) {
+        guard !muted else { return }
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+
+        if !force, cleaned == lastSpokenText,
+           let lastDate = lastSpokenDate,
+           Date.now.timeIntervalSince(lastDate) < 8 {
+            return
+        }
+
+        lastSpokenText = cleaned
+        lastSpokenDate = .now
+
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .word)
+        }
+
+        let utterance = AVSpeechUtterance(string: cleaned)
+        utterance.voice = AVSpeechSynthesisVoice(language: "cs-CZ")
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.03
+        synthesizer.speak(utterance)
+    }
+
+    func stop() {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+    }
 }
 
 @MainActor
@@ -447,7 +486,6 @@ private struct MainShellView: View {
                 return
             }
 
-            // 1) Zkusit naposledy hraný kontext / skladbu ze Spotify API
             let recent = await spotify.fetchLastPlayed()
             if let recentContext = recent.contextURI, !recentContext.isEmpty {
                 await spotify.playContext(contextURI: recentContext, shuffle: false)
@@ -462,7 +500,6 @@ private struct MainShellView: View {
                 if spotify.playback?.is_playing == true { return }
             }
 
-            // 2) Zkusit lokálně uložený poslední kontext z aplikace
             if let savedContext = spotify.lastContextURI, !savedContext.isEmpty {
                 await spotify.playContext(contextURI: savedContext, shuffle: false)
                 try? await Task.sleep(for: .milliseconds(500))
@@ -470,7 +507,6 @@ private struct MainShellView: View {
                 if spotify.playback?.is_playing == true { return }
             }
 
-            // 3) Poslední pojistka: první dostupný playlist nebo album z knihovny
             if spotify.playlists.isEmpty && spotify.albums.isEmpty {
                 await spotify.loadLibrary()
             }
@@ -1178,9 +1214,28 @@ private struct CarNavigationMapPane: View {
     @State private var routePolyline: MKPolyline?
     @State private var routeDestinationCoordinate: CLLocationCoordinate2D?
     @State private var routeSummary: String?
+    @State private var activeSteps: [MKRoute.Step] = []
+    @State private var currentStepIndex: Int = 0
+    @State private var isNavigating: Bool = false
+    @State private var voiceMuted: Bool = false
+    @State private var lastRerouteDate: Date?
+
+    private let voiceGuide = CarVoiceGuide()
 
     private var paneShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: fullBleedBackground ? 0 : 24, style: .continuous)
+    }
+
+    private var currentStep: MKRoute.Step? {
+        guard isNavigating, activeSteps.indices.contains(currentStepIndex) else { return nil }
+        return activeSteps[currentStepIndex]
+    }
+
+    private var distanceToCurrentStepMeters: Double? {
+        guard let coord = userCoordinate, let step = currentStep else { return nil }
+        let stepCoord = step.polyline.coordinate
+        return CLLocation(latitude: coord.latitude, longitude: coord.longitude)
+            .distance(from: CLLocation(latitude: stepCoord.latitude, longitude: stepCoord.longitude))
     }
 
     var body: some View {
@@ -1199,6 +1254,67 @@ private struct CarNavigationMapPane: View {
             .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .including([.gasStation, .parking, .restaurant])))
             .mapControls {
                 MapCompass()
+            }
+            .overlay(alignment: .top) {
+                if let step = currentStep {
+                    HStack(spacing: 12) {
+                        Image(systemName: stepSymbol(for: step.instructions))
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(SpotifyGreen.highlight)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.white.opacity(0.12)))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let dist = distanceToCurrentStepMeters {
+                                Text(formatDistance(meters: dist))
+                                    .font(.headline.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(SpotifyGreen.highlight)
+                            }
+                            Text(step.instructions.isEmpty ? "Pokračuj po trase" : step.instructions)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                        }
+
+                        Spacer(minLength: 6)
+
+                        Button {
+                            voiceMuted.toggle()
+                            if voiceMuted {
+                                voiceGuide.stop()
+                            } else {
+                                voiceGuide.speak(step.instructions, muted: false, force: true)
+                            }
+                        } label: {
+                            Image(systemName: voiceMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(voiceMuted ? .white.opacity(0.6) : .white)
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(Color.white.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            stopNavigation()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(Color.red.opacity(0.55)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(Color.black.opacity(0.86))
+                            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.15), lineWidth: 1))
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.top, fullBleedBackground ? 58 : 10)
+                }
             }
             .overlay(alignment: fullScreenLayout ? .bottomTrailing : .topTrailing) {
                 Button {
@@ -1220,10 +1336,33 @@ private struct CarNavigationMapPane: View {
 
             VStack(spacing: 6) {
                 if let summary = routeSummary {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         Text(summary)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
+
+                        if !activeSteps.isEmpty {
+                            Button {
+                                if isNavigating {
+                                    stopNavigation()
+                                } else {
+                                    startNavigation()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: isNavigating ? "stop.fill" : "location.north.fill")
+                                        .font(.caption2.weight(.bold))
+                                    Text(isNavigating ? "Ukončit" : "Start")
+                                        .font(.caption.weight(.bold))
+                                }
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(isNavigating ? Color.white.opacity(0.85) : SpotifyGreen.highlight))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
                         Button {
                             clearRoute()
                         } label: {
@@ -1235,7 +1374,7 @@ private struct CarNavigationMapPane: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.black.opacity(0.78)))
+                    .background(Capsule().fill(Color.black.opacity(0.82)))
                 }
 
                 HStack(spacing: 8) {
@@ -1298,16 +1437,101 @@ private struct CarNavigationMapPane: View {
             onRequestLocation()
             cameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
         }
+        .onDisappear {
+            voiceGuide.stop()
+        }
+        .onChange(of: userCoordinate.map { "\($0.latitude),\($0.longitude)" }) { _, _ in
+            handleLocationUpdateDuringNavigation()
+        }
+    }
+
+    private func startNavigation() {
+        guard !activeSteps.isEmpty else { return }
+        onRequestLocation()
+        isNavigating = true
+        currentStepIndex = min(currentStepIndex, activeSteps.count - 1)
+        cameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
+        let instruction = activeSteps[currentStepIndex].instructions
+        if !instruction.isEmpty {
+            voiceGuide.speak(instruction, muted: voiceMuted, force: true)
+        }
+    }
+
+    private func stopNavigation() {
+        isNavigating = false
+        voiceGuide.stop()
     }
 
     private func clearRoute() {
+        stopNavigation()
         routePolyline = nil
         routeDestinationCoordinate = nil
         routeSummary = nil
         routeStatus = nil
+        activeSteps = []
+        currentStepIndex = 0
     }
 
-    private func calculateAndShowRoute() {
+    private func handleLocationUpdateDuringNavigation() {
+        guard isNavigating, let coord = userCoordinate else { return }
+        cameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
+
+        if let dest = routeDestinationCoordinate {
+            let remainingDestMeters = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
+                .distance(from: CLLocation(latitude: dest.latitude, longitude: dest.longitude))
+            if remainingDestMeters < 35 {
+                voiceGuide.speak("Dorazil jsi do cíle", muted: voiceMuted, force: true)
+                stopNavigation()
+                return
+            }
+        }
+
+        guard activeSteps.indices.contains(currentStepIndex) else { return }
+        let stepCoord = activeSteps[currentStepIndex].polyline.coordinate
+        let dist = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
+            .distance(from: CLLocation(latitude: stepCoord.latitude, longitude: stepCoord.longitude))
+
+        if dist < 35 {
+            if currentStepIndex + 1 < activeSteps.count {
+                currentStepIndex += 1
+                let nextInstruction = activeSteps[currentStepIndex].instructions
+                if !nextInstruction.isEmpty {
+                    voiceGuide.speak(nextInstruction, muted: voiceMuted, force: true)
+                }
+            }
+            return
+        }
+
+        // Pokud se uživatel vzdálil od aktuálního kroku i trasy, zkusit přepočet (max jednou za 12 s)
+        if let polyline = routePolyline, !isPointNearPolyline(coord: coord, polyline: polyline, thresholdMeters: 120) {
+            if let last = lastRerouteDate, Date.now.timeIntervalSince(last) < 12 {
+                return
+            }
+            lastRerouteDate = .now
+            routeStatus = "Přepočítávám trasu…"
+            calculateAndShowRoute(autoStartNavigation: true)
+        }
+    }
+
+    private func isPointNearPolyline(coord: CLLocationCoordinate2D, polyline: MKPolyline, thresholdMeters: Double) -> Bool {
+        let userLoc = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
+        let count = polyline.pointCount
+        guard count > 0 else { return true }
+        let points = polyline.points()
+        let step = max(count / 80, 1)
+        var i = 0
+        while i < count {
+            let ptCoord = points[i].coordinate
+            let d = userLoc.distance(from: CLLocation(latitude: ptCoord.latitude, longitude: ptCoord.longitude))
+            if d <= thresholdMeters {
+                return true
+            }
+            i += step
+        }
+        return false
+    }
+
+    private func calculateAndShowRoute(autoStartNavigation: Bool = false) {
         let trimmed = destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             clearRoute()
@@ -1318,6 +1542,11 @@ private struct CarNavigationMapPane: View {
         onRequestLocation()
         routePolyline = nil
         routeSummary = nil
+        activeSteps = []
+        currentStepIndex = 0
+        if !autoStartNavigation {
+            isNavigating = false
+        }
         routeStatus = "Hledám trasu…"
 
         let searchRequest = MKLocalSearch.Request()
@@ -1357,17 +1586,46 @@ private struct CarNavigationMapPane: View {
 
                 routeDestinationCoordinate = destinationItem.placemark.coordinate
                 routePolyline = route.polyline
+                activeSteps = route.steps.filter { !$0.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                currentStepIndex = 0
                 routeStatus = nil
 
                 let km = route.distance / 1000.0
                 let mins = Int(round(route.expectedTravelTime / 60.0))
                 routeSummary = String(format: "%.1f km • %d min", km, mins)
 
-                let rect = route.polyline.boundingMapRect
-                let paddedRect = rect.insetBy(dx: -rect.size.width * 0.18, dy: -rect.size.height * 0.18)
-                cameraPosition = .rect(paddedRect)
+                if autoStartNavigation {
+                    startNavigation()
+                } else {
+                    let rect = route.polyline.boundingMapRect
+                    let paddedRect = rect.insetBy(dx: -rect.size.width * 0.18, dy: -rect.size.height * 0.18)
+                    cameraPosition = .rect(paddedRect)
+                }
             }
         }
+    }
+
+    private func formatDistance(meters: Double) -> String {
+        if meters >= 1000 {
+            return String(format: "%.1f km", meters / 1000.0)
+        } else {
+            let rounded = Int((meters / 10).rounded() * 10)
+            return "\(max(rounded, 10)) m"
+        }
+    }
+
+    private func stepSymbol(for instruction: String) -> String {
+        let lower = instruction.lowercased()
+        if lower.contains("vlevo") || lower.contains("left") {
+            return "arrow.turn.up.left"
+        } else if lower.contains("vpravo") || lower.contains("right") {
+            return "arrow.turn.up.right"
+        } else if lower.contains("cíl") || lower.contains("destination") || lower.contains("doraz") {
+            return "flag.checkered"
+        } else if lower.contains("kruhov") || lower.contains("roundabout") {
+            return "arrow.triangle.2.circlepath"
+        }
+        return "arrow.up"
     }
 }
 

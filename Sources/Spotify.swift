@@ -17,6 +17,7 @@ struct Playback: Decodable {
     }
     struct Device: Decodable {
         let id: String?
+        let is_active: Bool?
         let volume_percent: Int?
     }
     struct Context: Decodable {
@@ -132,7 +133,10 @@ private struct SavedAlbumPage: Decodable { let items: [SavedAlbum] }
 private struct PlaylistTracksPage: Decodable { let items: [PlaylistTrackEntry] }
 private struct AlbumTracksPage: Decodable { let items: [TrackItem] }
 private struct DevicesResponse: Decodable {
-    struct Device: Decodable { let id: String? }
+    struct Device: Decodable {
+        let id: String?
+        let is_active: Bool?
+    }
     let devices: [Device]
 }
 private struct RecentlyPlayedResponse: Decodable {
@@ -157,7 +161,6 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
     private let redirect = "cz.ondra.carplayer://callback"
     private var authSession: ASWebAuthenticationSession?
     private var verifier = ""
-    private var didAutoLaunchSpotify = false
 
     private var token: String? {
         get { UserDefaults.standard.string(forKey: "sp_tok") }
@@ -184,13 +187,11 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
         loggedIn = token != nil || refreshTok != nil
     }
 
-    func openSpotifyApp(onlyOnce: Bool = false) {
-        if onlyOnce && didAutoLaunchSpotify { return }
+    func openSpotifyApp() {
         guard let url = URL(string: "spotify://"),
               UIApplication.shared.canOpenURL(url) else {
             return
         }
-        didAutoLaunchSpotify = true
         UIApplication.shared.open(url, options: [:], completionHandler: nil)
     }
 
@@ -275,7 +276,7 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
                 message = ""
             }
         } catch let apiError as APIError where apiError.statusCode == 503 || apiError.statusCode == 504 {
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(500))
             if let retryData = try? await authedRequest(path: "v1/me/player", method: "GET"), !retryData.isEmpty {
                 if let decoded = try? JSONDecoder().decode(Playback.self, from: retryData) {
                     playback = decoded
@@ -357,6 +358,31 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
         return (latest.context?.uri, latest.track.uri)
     }
 
+    @discardableResult
+    func ensureActiveDevice(play: Bool = false) async -> String? {
+        guard loggedIn else { return nil }
+        for attempt in 0..<2 {
+            if attempt > 0 {
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+            if let data = try? await authedRequest(path: "v1/me/player/devices", method: "GET"),
+               let res = try? JSONDecoder().decode(DevicesResponse.self, from: data),
+               let device = res.devices.first(where: { $0.id != nil }),
+               let deviceID = device.id {
+                if device.is_active != true {
+                    let body = try? JSONSerialization.data(withJSONObject: [
+                        "device_ids": [deviceID],
+                        "play": play
+                    ])
+                    _ = try? await authedRequest(path: "v1/me/player", method: "PUT", body: body)
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+                return deviceID
+            }
+        }
+        return nil
+    }
+
     func playLastTrackURI(_ uri: String) async {
         guard loggedIn else { return }
         let body = try? JSONSerialization.data(withJSONObject: ["uris": [uri]])
@@ -364,24 +390,25 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             _ = try await authedRequest(path: "v1/me/player/play", method: "PUT", body: body)
             needsSpotifyWake = false
             message = ""
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: .milliseconds(350))
             await refresh()
-        } catch let apiError as APIError where apiError.statusCode == 404 || apiError.statusCode == 503 || apiError.statusCode == 504 {
-            try? await Task.sleep(for: .milliseconds(400))
-            if let deviceID = await firstDeviceID() {
-                if let _ = try? await authedRequest(path: "v1/me/player/play?device_id=\(deviceID)", method: "PUT", body: body) {
-                    needsSpotifyWake = false
-                    message = ""
-                    try? await Task.sleep(for: .milliseconds(300))
-                    await refresh()
-                    return
-                }
-            }
-            needsSpotifyWake = true
-            message = "Spotify nereaguje (503/504/404) – probuď ho tlačítkem."
+            return
         } catch {
-            message = error.localizedDescription
+            // Zkusit aktivovat zařízení a opakovat
         }
+
+        if let deviceID = await ensureActiveDevice(play: false) {
+            if let _ = try? await authedRequest(path: "v1/me/player/play?device_id=\(deviceID)", method: "PUT", body: body) {
+                needsSpotifyWake = false
+                message = ""
+                try? await Task.sleep(for: .milliseconds(350))
+                await refresh()
+                return
+            }
+        }
+
+        needsSpotifyWake = true
+        message = "Spotify nemá aktivní přehrávač – zkus Play znovu nebo otevři Spotify."
     }
 
     func playContext(contextURI: String, trackIndex: Int? = nil, shuffle: Bool = false) async {
@@ -398,34 +425,26 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             _ = try await authedRequest(path: "v1/me/player/play", method: "PUT", body: body)
             needsSpotifyWake = false
             message = ""
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: .milliseconds(350))
             await refresh()
-        } catch let apiError as APIError where apiError.statusCode == 404 || apiError.statusCode == 503 || apiError.statusCode == 504 {
-            try? await Task.sleep(for: .milliseconds(400))
-            if let deviceID = await firstDeviceID() {
-                do {
-                    _ = try await authedRequest(path: "v1/me/player/shuffle?state=\(shuffle ? "true" : "false")&device_id=\(deviceID)", method: "PUT")
-                    _ = try await authedRequest(path: "v1/me/player/play?device_id=\(deviceID)", method: "PUT", body: body)
-                    needsSpotifyWake = false
-                    message = ""
-                    try? await Task.sleep(for: .milliseconds(300))
-                    await refresh()
-                    return
-                } catch {
-                    // Pokračuj na další pokus níže
-                }
-            }
-            if let _ = try? await authedRequest(path: "v1/me/player/play", method: "PUT", body: body) {
-                needsSpotifyWake = false
-                message = ""
-                try? await Task.sleep(for: .milliseconds(300))
-                await refresh()
-            } else {
-                needsSpotifyWake = true
-                message = "Spotify nereaguje (503/504/404) – probuď ho tlačítkem."
-            }
+            return
         } catch {
-            message = error.localizedDescription
+            // Zkusit aktivovat zařízení a poslat příkaz s device_id
+        }
+
+        let deviceID = await ensureActiveDevice(play: false)
+        let suffix = deviceID.map { "?device_id=\($0)" } ?? ""
+        let shuffleSuffix = deviceID.map { "&device_id=\($0)" } ?? ""
+
+        _ = try? await authedRequest(path: "v1/me/player/shuffle?state=\(shuffle ? "true" : "false")\(shuffleSuffix)", method: "PUT")
+        if let _ = try? await authedRequest(path: "v1/me/player/play\(suffix)", method: "PUT", body: body) {
+            needsSpotifyWake = false
+            message = ""
+            try? await Task.sleep(for: .milliseconds(350))
+            await refresh()
+        } else {
+            needsSpotifyWake = true
+            message = "Spotify nemá aktivní přehrávač – zkus Play znovu nebo otevři Spotify."
         }
     }
 
@@ -443,40 +462,26 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             _ = try await authedRequest(path: "v1/me/player/\(action)", method: method, body: body)
             needsSpotifyWake = false
             message = ""
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: .milliseconds(350))
             await refresh()
-        } catch let apiError as APIError where apiError.statusCode == 404 || apiError.statusCode == 503 || apiError.statusCode == 504 {
-            try? await Task.sleep(for: .milliseconds(400))
-            if let deviceID = await firstDeviceID() {
-                let separator = action.contains("?") ? "&" : "?"
-                if let _ = try? await authedRequest(path: "v1/me/player/\(action)\(separator)device_id=\(deviceID)", method: method, body: body) {
-                    needsSpotifyWake = false
-                    message = ""
-                    try? await Task.sleep(for: .milliseconds(300))
-                    await refresh()
-                    return
-                }
-            }
-            if let _ = try? await authedRequest(path: "v1/me/player/\(action)", method: method, body: body) {
-                needsSpotifyWake = false
-                message = ""
-                try? await Task.sleep(for: .milliseconds(300))
-                await refresh()
-            } else {
-                needsSpotifyWake = true
-                message = "Spotify nereaguje (503/504/404) – probuď ho tlačítkem."
-            }
+            return
         } catch {
-            message = error.localizedDescription
+            // Pokračuj na pokus s aktivním zařízením
         }
-    }
 
-    private func firstDeviceID() async -> String? {
-        guard let data = try? await authedRequest(path: "v1/me/player/devices", method: "GET"),
-              let res = try? JSONDecoder().decode(DevicesResponse.self, from: data) else {
-            return nil
+        let deviceID = await ensureActiveDevice(play: false)
+        let sep = action.contains("?") ? "&" : "?"
+        let targetPath = deviceID.map { "v1/me/player/\(action)\(sep)device_id=\($0)" } ?? "v1/me/player/\(action)"
+
+        if let _ = try? await authedRequest(path: targetPath, method: method, body: body) {
+            needsSpotifyWake = false
+            message = ""
+            try? await Task.sleep(for: .milliseconds(350))
+            await refresh()
+        } else {
+            needsSpotifyWake = true
+            message = "Spotify nemá aktivní přehrávač – zkus to znovu nebo otevři Spotify."
         }
-        return res.devices.first(where: { $0.id != nil })?.id
     }
 
     private func exchangeCode(_ code: String) async {

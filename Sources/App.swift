@@ -17,11 +17,9 @@ private enum LibraryEntry: Identifiable {
     var title: String {
         switch self {
         case .playlist(let p): return p.name
-        case .album(let a): return a.artistSummary.isEmpty ? "Playlist" : pTitle(a)
+        case .album(let a): return a.name
         }
     }
-
-    private func pTitle(_ a: AlbumInfo) -> String { a.name }
 
     var subtitle: String {
         switch self {
@@ -64,17 +62,17 @@ private enum PlaybackControlMode: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .apiOnly: return "Pouze Spotify API"
-        case .wakeThenAPI: return "Probudit Spotify + API"
+        case .apiOnly: return "Pouze Spotify API (zůstat v Cruisify)"
+        case .wakeThenAPI: return "Přenést zařízení + API"
         }
     }
 
     var description: String {
         switch self {
         case .apiOnly:
-            return "Posílá příkazy přímo přes Web API a Spotify otevírá až při výpadku."
+            return "Ovládá přehrávání čistě přes Web API a neotevírá okno aplikace Spotify."
         case .wakeThenAPI:
-            return "Před příkazem zkusí otevřít Spotify aplikaci, aby se předešlo uspání."
+            return "Při výpadku zkusí nejdřív aktivovat zařízení přes API bez skákání z Cruisify."
         }
     }
 }
@@ -473,40 +471,42 @@ private struct MainShellView: View {
 
     private func triggerPlaybackAction(_ action: String, _ method: String, context: String? = nil) async {
         if controlMode == .wakeThenAPI {
-            spotify.openSpotifyApp()
-            try? await Task.sleep(for: .milliseconds(350))
+            _ = await spotify.ensureActiveDevice(play: false)
         }
 
         if action == "play" && method == "PUT" {
             await spotify.send("play", "PUT", context: context)
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: .milliseconds(450))
             await spotify.refresh()
 
             if spotify.playback?.is_playing == true {
                 return
             }
 
+            // 1) Naposledy hraný kontext / skladba ze Spotify API
             let recent = await spotify.fetchLastPlayed()
             if let recentContext = recent.contextURI, !recentContext.isEmpty {
                 await spotify.playContext(contextURI: recentContext, shuffle: false)
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .milliseconds(450))
                 await spotify.refresh()
                 if spotify.playback?.is_playing == true { return }
             }
             if let recentTrack = recent.trackURI, !recentTrack.isEmpty {
                 await spotify.playLastTrackURI(recentTrack)
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .milliseconds(450))
                 await spotify.refresh()
                 if spotify.playback?.is_playing == true { return }
             }
 
+            // 2) Lokálně uložený poslední kontext z aplikace
             if let savedContext = spotify.lastContextURI, !savedContext.isEmpty {
                 await spotify.playContext(contextURI: savedContext, shuffle: false)
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .milliseconds(450))
                 await spotify.refresh()
                 if spotify.playback?.is_playing == true { return }
             }
 
+            // 3) Poslední pojistka: první dostupný playlist nebo album z knihovny
             if spotify.playlists.isEmpty && spotify.albums.isEmpty {
                 await spotify.loadLibrary()
             }
@@ -515,7 +515,7 @@ private struct MainShellView: View {
             } else if let firstAlbum = spotify.albums.first {
                 await spotify.playContext(contextURI: firstAlbum.uri, shuffle: true)
             }
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(400))
             await spotify.refresh()
             return
         }
@@ -695,7 +695,6 @@ private struct MainShellView: View {
         }
         .task {
             isLoadingInitial = true
-            spotify.openSpotifyApp(onlyOnce: true)
             await spotify.refresh()
             syncProgressFromPlayback()
             await spotify.loadLibrary()
@@ -767,7 +766,7 @@ private struct SettingsModeView: View {
                         .font(.headline.weight(.bold))
                         .foregroundStyle(.white)
 
-                    Text("Na iOS nelze poslat systémové multimediální tlačítko do cizí aplikace; ovládání jde přes Spotify Web API. Můžeš ale zvolit, zda se má před příkazem zkusit probudit Spotify.")
+                    Text("Ovládání běží přes Spotify Web API a zůstává v Cruisify. Můžeš zvolit, zda se má při výpadku zkoušet aktivovat zařízení přes API.")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.68))
 
@@ -1502,7 +1501,6 @@ private struct CarNavigationMapPane: View {
             return
         }
 
-        // Pokud se uživatel vzdálil od aktuálního kroku i trasy, zkusit přepočet (max jednou za 12 s)
         if let polyline = routePolyline, !isPointNearPolyline(coord: coord, polyline: polyline, thresholdMeters: 120) {
             if let last = lastRerouteDate, Date.now.timeIntervalSince(last) < 12 {
                 return

@@ -19,11 +19,15 @@ struct Playback: Decodable {
         let id: String?
         let volume_percent: Int?
     }
+    struct Context: Decodable {
+        let uri: String?
+    }
     let is_playing: Bool?
     let progress_ms: Int?
     let shuffle_state: Bool?
     let repeat_state: String?
     let device: Device?
+    let context: Context?
     let item: Item?
 }
 
@@ -131,6 +135,15 @@ private struct DevicesResponse: Decodable {
     struct Device: Decodable { let id: String? }
     let devices: [Device]
 }
+private struct RecentlyPlayedResponse: Decodable {
+    struct PlayHistory: Decodable {
+        struct Track: Decodable { let uri: String }
+        struct Context: Decodable { let uri: String }
+        let track: Track
+        let context: Context?
+    }
+    let items: [PlayHistory]
+}
 
 @MainActor
 final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
@@ -159,6 +172,11 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
     private var client: String {
         get { UserDefaults.standard.string(forKey: "client") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "client") }
+    }
+
+    var lastContextURI: String? {
+        get { UserDefaults.standard.string(forKey: "cruisify.last_context_uri") }
+        set { UserDefaults.standard.set(newValue, forKey: "cruisify.last_context_uri") }
     }
 
     override init() {
@@ -201,7 +219,7 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             .init(name: "redirect_uri", value: redirect),
             .init(name: "code_challenge_method", value: "S256"),
             .init(name: "code_challenge", value: challenge),
-            .init(name: "scope", value: "user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative user-library-read")
+            .init(name: "scope", value: "user-read-playback-state user-modify-playback-state user-read-recently-played playlist-read-private playlist-read-collaborative user-library-read")
         ]
 
         guard let authURL = comps.url else { return }
@@ -248,14 +266,23 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
             if data.isEmpty {
                 playback = nil
             } else {
-                playback = try JSONDecoder().decode(Playback.self, from: data)
+                let decoded = try JSONDecoder().decode(Playback.self, from: data)
+                playback = decoded
+                if let ctx = decoded.context?.uri, !ctx.isEmpty {
+                    lastContextURI = ctx
+                }
                 needsSpotifyWake = false
                 message = ""
             }
         } catch let apiError as APIError where apiError.statusCode == 503 || apiError.statusCode == 504 {
             try? await Task.sleep(for: .milliseconds(450))
             if let retryData = try? await authedRequest(path: "v1/me/player", method: "GET"), !retryData.isEmpty {
-                playback = try? JSONDecoder().decode(Playback.self, from: retryData)
+                if let decoded = try? JSONDecoder().decode(Playback.self, from: retryData) {
+                    playback = decoded
+                    if let ctx = decoded.context?.uri, !ctx.isEmpty {
+                        lastContextURI = ctx
+                    }
+                }
                 needsSpotifyWake = false
                 message = ""
             }
@@ -320,8 +347,46 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
         }
     }
 
+    func fetchLastPlayed() async -> (contextURI: String?, trackURI: String?) {
+        guard loggedIn else { return (nil, nil) }
+        guard let data = try? await authedRequest(path: "v1/me/player/recently-played?limit=1", method: "GET"),
+              let res = try? JSONDecoder().decode(RecentlyPlayedResponse.self, from: data),
+              let latest = res.items.first else {
+            return (nil, nil)
+        }
+        return (latest.context?.uri, latest.track.uri)
+    }
+
+    func playLastTrackURI(_ uri: String) async {
+        guard loggedIn else { return }
+        let body = try? JSONSerialization.data(withJSONObject: ["uris": [uri]])
+        do {
+            _ = try await authedRequest(path: "v1/me/player/play", method: "PUT", body: body)
+            needsSpotifyWake = false
+            message = ""
+            try? await Task.sleep(for: .milliseconds(300))
+            await refresh()
+        } catch let apiError as APIError where apiError.statusCode == 404 || apiError.statusCode == 503 || apiError.statusCode == 504 {
+            try? await Task.sleep(for: .milliseconds(400))
+            if let deviceID = await firstDeviceID() {
+                if let _ = try? await authedRequest(path: "v1/me/player/play?device_id=\(deviceID)", method: "PUT", body: body) {
+                    needsSpotifyWake = false
+                    message = ""
+                    try? await Task.sleep(for: .milliseconds(300))
+                    await refresh()
+                    return
+                }
+            }
+            needsSpotifyWake = true
+            message = "Spotify nereaguje (503/504/404) – probuď ho tlačítkem."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
     func playContext(contextURI: String, trackIndex: Int? = nil, shuffle: Bool = false) async {
         guard loggedIn else { return }
+        lastContextURI = contextURI
         var payload: [String: Any] = ["context_uri": contextURI]
         if let trackIndex {
             payload["offset"] = ["position": max(trackIndex, 0)]
@@ -366,6 +431,9 @@ final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentation
 
     func send(_ action: String, _ method: String, context: String? = nil) async {
         guard loggedIn else { return }
+        if let context, !context.isEmpty {
+            lastContextURI = context
+        }
         var body: Data?
         if let context {
             body = try? JSONSerialization.data(withJSONObject: ["context_uri": context])

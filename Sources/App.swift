@@ -437,6 +437,53 @@ private struct MainShellView: View {
             spotify.openSpotifyApp()
             try? await Task.sleep(for: .milliseconds(350))
         }
+
+        if action == "play" && method == "PUT" {
+            await spotify.send("play", "PUT", context: context)
+            try? await Task.sleep(for: .milliseconds(500))
+            await spotify.refresh()
+
+            if spotify.playback?.is_playing == true {
+                return
+            }
+
+            // 1) Zkusit naposledy hraný kontext / skladbu ze Spotify API
+            let recent = await spotify.fetchLastPlayed()
+            if let recentContext = recent.contextURI, !recentContext.isEmpty {
+                await spotify.playContext(contextURI: recentContext, shuffle: false)
+                try? await Task.sleep(for: .milliseconds(500))
+                await spotify.refresh()
+                if spotify.playback?.is_playing == true { return }
+            }
+            if let recentTrack = recent.trackURI, !recentTrack.isEmpty {
+                await spotify.playLastTrackURI(recentTrack)
+                try? await Task.sleep(for: .milliseconds(500))
+                await spotify.refresh()
+                if spotify.playback?.is_playing == true { return }
+            }
+
+            // 2) Zkusit lokálně uložený poslední kontext z aplikace
+            if let savedContext = spotify.lastContextURI, !savedContext.isEmpty {
+                await spotify.playContext(contextURI: savedContext, shuffle: false)
+                try? await Task.sleep(for: .milliseconds(500))
+                await spotify.refresh()
+                if spotify.playback?.is_playing == true { return }
+            }
+
+            // 3) Poslední pojistka: první dostupný playlist nebo album z knihovny
+            if spotify.playlists.isEmpty && spotify.albums.isEmpty {
+                await spotify.loadLibrary()
+            }
+            if let firstPlaylist = spotify.playlists.first {
+                await spotify.playContext(contextURI: firstPlaylist.uri, shuffle: true)
+            } else if let firstAlbum = spotify.albums.first {
+                await spotify.playContext(contextURI: firstAlbum.uri, shuffle: true)
+            }
+            try? await Task.sleep(for: .milliseconds(450))
+            await spotify.refresh()
+            return
+        }
+
         await spotify.send(action, method, context: context)
     }
 
